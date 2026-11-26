@@ -16,7 +16,8 @@
 #define TM_CHUNKS  0x1E5                                         /* chunks per track (R246) */
 #define CHUNK      0x8000                                        /* samples */
 
-typedef struct { int32_t speed; int32_t lin, lout; uint8_t lon, lset, mute, stop; } tm_track;   /* stop: Shift + STOP / PLAY, per track */   /* lset: in set (marker shown); mute: Shift + T */   /* speed Q16 (negative = reverse); own loop in / out (samples), on */
+typedef struct { int32_t speed; int32_t lin, lout; uint8_t lon, lset, mute, stop; int32_t lsh; } tm_track;   /* lsh: a scheduled loop move (Shift + < / >), taken at the next wrap */   /* stop: Shift + STOP / PLAY, per track */   /* lset: in set (marker shown); mute: Shift + T */   /* speed Q16 (negative = reverse); own loop in / out (samples), on */
+volatile uint8_t tm_ljump[4];                                   /* tfscreen: PLAY while playing, take the scheduled range now */
 volatile tm_track tm_tr[4] = { { 0x10000, 0, 0, 0, 0, 0 }, { 0x10000, 0, 0, 0, 0, 0 }, { 0x10000, 0, 0, 0, 0, 0 }, { 0x10000, 0, 0, 0, 0, 0 } };
 #ifdef TAPE_FREE
 volatile uint8_t tm_on = 1;                                      /* test builds (OP1R_TAPEFREE=1): on */
@@ -359,6 +360,7 @@ static void tm_track_block(int t, int64_t step, int loops, int gain_shift, int32
         lo = (int64_t)tm_tr[t].lin << 32; hi = (int64_t)tm_tr[t].lout << 32;
         if (h < lo || h >= hi) { int64_t r = (h - lo) % (hi - lo); if (r < 0) r += hi - lo; h = lo + r; }   /* loop just set: fold in */
     }
+    const int64_t h0 = h;                                        /* (a wrap in this block: the scheduled loop move) */
     rec_h0[t] = h; rec_step[t] = step; rec_lo[t] = lo; rec_hi[t] = hi;
     const int16_t gl = tm_tr[t].mute ? 0 : GAIN_L(t), gr = tm_tr[t].mute ? 0 : GAIN_R(t);   /* muted: silent, the head runs */
     const int16_t *cache = 0, *cache2 = 0; int32_t cache_c = -1, cache2_c = -1;
@@ -438,6 +440,11 @@ static void tm_track_block(int t, int64_t step, int loops, int gain_shift, int32
         if (h >= hi) h -= hi - lo; else if (h < lo) h += hi - lo;   /* the stored head stays inside its loop */
     }
 done:
+    if (tm_tr[t].lsh && hi - lo < ((int64_t)(TM_CHUNKS * CHUNK) << 32) && (step >= 0 ? h < h0 : h > h0)) {
+        const int32_t d = tm_tr[t].lsh;                          /* the loop wrapped: as stock, the scheduled range takes over
+                                                                  * here, the head at the same place in it */
+        tm_tr[t].lsh = 0; tm_tr[t].lin += d; tm_tr[t].lout += d; h += (int64_t)d * ((int64_t)1 << 32);
+    }
     if (h < 0) h = 0;
     head[t] = h;
     {                                                            /* the fast window for the next blocks (tm_fast) */
@@ -1021,6 +1028,12 @@ static void tm_block_body(void)
                                                                   * stands, silent, no recording (tm_record: step 0) */
         else if (playing) {
             const int64_t step = ((int64_t)v * tm_tr[t].speed) >> 11;   /* (1x = 2^27) x Q16 -> Q32 */
+            if (tm_ljump[t]) {                                   /* PLAY with a scheduled range: there now, the head at the
+                                                                  * same place in it (tm_fast sees the new loop: slow path) */
+                const int32_t d = tm_tr[t].lsh;
+                tm_ljump[t] = 0;
+                if (d && tm_tr[t].lon) { tm_tr[t].lsh = 0; tm_tr[t].lin += d; tm_tr[t].lout += d; head[t] += (int64_t)d * ((int64_t)1 << 32); }
+            }
             if (!tm_fast(t, step, accL, accR)) tm_track_block(t, step, 1, 15, accL, accR);
         }
         else for (int i = 0; i < 64; i++) tm_v[t][i] = 0;

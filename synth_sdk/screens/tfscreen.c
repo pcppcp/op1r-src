@@ -14,7 +14,7 @@
 #include "stroke_font.h"
 #include "slotown.h"
 
-typedef struct { int32_t speed; int32_t lin, lout; uint8_t lon, lset, mute, stop; } tm_track;   /* stop: Shift + STOP / PLAY, per track */
+typedef struct { int32_t speed; int32_t lin, lout; uint8_t lon, lset, mute, stop; int32_t lsh; } tm_track;   /* lsh: a scheduled loop move (Shift + < / >), taken at the next wrap */   /* stop: Shift + STOP / PLAY, per track */
 extern volatile tm_track tm_tr[4];
 extern volatile uint8_t tm_on;
 int32_t tm_head_pos(int t);
@@ -672,6 +672,31 @@ static int32_t xof(int32_t cx, int32_t half, int32_t span, int32_t v, int32_t he
     const int64_t pv = (int64_t)(v < 0 ? 0 : v) * half * s / den, ph = (int64_t)(head < 0 ? 0 : head) * half * s / den;
     return cx + (int32_t)(((pv - ph) * (1 << 20) + s / 2) / s);
 }
+/* a loop's markers in one lane: in (a tick, big: an open circle on top), out if lp (a tick, big: a filled circle) and,
+ * big, the range bar; xa / xb already on screen */
+static void lmarks(void *r, int32_t y, int32_t x0, int32_t x1, int32_t xa, int32_t xb, int lp, int32_t thick, int big,
+                   const uint8_t *c)
+{
+    #define CLAMP(v) ((v) < x0 ? x0 : (v) > x1 ? x1 : (v))
+    const int32_t a = xa, h = thick / 2 + OP1_Q10(big ? 3 : 2), g = big ? 0x800 : 0x4CC;
+        if (a >= x0 && a <= x1) {
+            ln(r, a, y - h, a, y + h, g, c);
+            if (big) { const int32_t cy = y - h - OP1_Q10(3), q = OP1_Q10(2);   /* the circle: an octagon */
+                static const int8_t ox[9] = { 2, 1, -1, -2, -2, -1, 1, 2, 2 }, oy[9] = { 1, 2, 2, 1, -1, -2, -2, -1, 1 };
+                for (int k = 0; k < 8; k++) ln(r, a + ox[k] * q / 2, cy + oy[k] * q / 2, a + ox[k + 1] * q / 2, cy + oy[k + 1] * q / 2, 0x300, c); }
+        }
+        if (lp) {
+            const int32_t b = xb;
+            if (b >= x0 && b <= x1) {
+                ln(r, b, y - h, b, y + h, g, c);
+                if (big) { const int32_t cy = y - h - OP1_Q10(3);   /* loop out: a filled circle (stacked lines) */
+                    static const int8_t hw[5] = { 1, 2, 2, 2, 1 };
+                    for (int k = 0; k < 5; k++) ln(r, b - hw[k] * OP1_Q10(1), cy + (k - 2) * OP1_Q10(1), b + hw[k] * OP1_Q10(1), cy + (k - 2) * OP1_Q10(1), 0x480, c); }
+            }
+            if (big && b > x0 && a < x1) ln(r, CLAMP(a), y - h, CLAMP(b), y - h, g, c);
+        }
+    #undef CLAMP
+}
 static void lane(void *r, int t, int32_t y, int32_t x0, int32_t x1, int32_t head, int32_t win, int32_t thick, int on, int big)
 {
     const int32_t cx = (x0 + x1) / 2, half = (x1 - x0) / 2, span = win * SR;
@@ -693,26 +718,9 @@ static void lane(void *r, int t, int32_t y, int32_t x0, int32_t x1, int32_t head
         if (b > x0 && a < x1) ln(r, CLAMP(a), y, CLAMP(b) == CLAMP(a) ? CLAMP(a) + OP1_Q10(1) : CLAMP(b), y, thick, c_red);
     }
     const int lp = tm_tr[t].lon && tm_tr[t].lout > tm_tr[t].lin;
-    if (lp || tm_tr[t].lset) {                                   /* loop in (also set but off): a line, a circle on top */
-        const int32_t a = XOF(tm_tr[t].lin), h = thick / 2 + OP1_Q10(big ? 3 : 2), g = big ? 0x800 : 0x4CC;
-        const uint8_t *c = on ? c_green : c_dgreen;
-        if (a >= x0 && a <= x1) {
-            ln(r, a, y - h, a, y + h, g, c);
-            if (big) { const int32_t cy = y - h - OP1_Q10(3), q = OP1_Q10(2);   /* the circle: an octagon */
-                static const int8_t ox[9] = { 2, 1, -1, -2, -2, -1, 1, 2, 2 }, oy[9] = { 1, 2, 2, 1, -1, -2, -2, -1, 1 };
-                for (int k = 0; k < 8; k++) ln(r, a + ox[k] * q / 2, cy + oy[k] * q / 2, a + ox[k + 1] * q / 2, cy + oy[k + 1] * q / 2, 0x300, c); }
-        }
-        if (lp) {
-            const int32_t b = XOF(tm_tr[t].lout);
-            if (b >= x0 && b <= x1) {
-                ln(r, b, y - h, b, y + h, g, c);
-                if (big) { const int32_t cy = y - h - OP1_Q10(3);   /* loop out: a filled circle (stacked lines) */
-                    static const int8_t hw[5] = { 1, 2, 2, 2, 1 };
-                    for (int k = 0; k < 5; k++) ln(r, b - hw[k] * OP1_Q10(1), cy + (k - 2) * OP1_Q10(1), b + hw[k] * OP1_Q10(1), cy + (k - 2) * OP1_Q10(1), 0x480, c); }
-            }
-            if (big && b > x0 && a < x1) ln(r, CLAMP(a), y - h, CLAMP(b), y - h, g, c);
-        }
-    }
+    if (lp && tm_tr[t].lsh)                                      /* the scheduled range (Shift + < / >): grey, under the loop */
+        lmarks(r, y, x0, x1, XOF(tm_tr[t].lin + tm_tr[t].lsh), XOF(tm_tr[t].lout + tm_tr[t].lsh), 1, thick, big, c_grey);
+    if (lp || tm_tr[t].lset) lmarks(r, y, x0, x1, XOF(tm_tr[t].lin), lp ? XOF(tm_tr[t].lout) : 0, lp, thick, big, on ? c_green : c_dgreen);
     #undef XOF
     #undef CLAMP
 }
@@ -863,6 +871,16 @@ int tfs_key(int code, int pressed)                               /* key thread: 
     if (!shown_now()) return 0;
     if (tm_on == 2) return sl_key(code, pressed);                /* the slot machine (docs/85) */
     if (code == 0x21) rec_held = (uint8_t)pressed;               /* REC: shown as armed while held; stock handles it */
+    if (code == 0x22 && !SHIFT && T_MODE == 2) {                 /* PLAY while playing, a range scheduled: as stock, there at once
+                                                                  * (the head keeps its place in the loop; tm_block does it) */
+        static uint8_t taken;
+        extern volatile uint8_t tm_ljump[4];
+        if (pressed) {
+            taken = 0;
+            for (int t = 0; t < 4; t++) if (tm_tr[t].lsh && tm_tr[t].lon) { tm_ljump[t] = 1; taken = 1; }
+            if (taken) return 1;
+        } else if (taken) { taken = 0; return 1; }               /* its release too */
+    }
     if ((code == 0x22 || code == 0x23) && SHIFT) {               /* Shift + PLAY / STOP: start / stop the active track alone
                                                                   * (its head stands while the transport runs on) */
         if (pressed) tm_tr[sel].stop = (uint8_t)(code == 0x23);  /* saved by tfs_state_flush (flag bit 3) */
@@ -919,7 +937,14 @@ int tfs_key(int code, int pressed)                               /* key thread: 
     }
     if (code == 0x24 || code == 0x25) {                          /* < / >: our scrubbing (R246's would call TapeScreen
                                                                   * methods on this object); Shift: previous / next marker */
-        if (pressed && SHIFT) {                                  /* Shift: previous / next bar (R246's tempo, from tape 0) */
+        volatile tm_track *lt = &tm_tr[sel];
+        if (pressed && SHIFT && lt->lon && lt->lout > lt->lin) {  /* Shift with the loop on: as stock, the loop range before /
+                                                                  * after is scheduled (again: further), taken at the next wrap */
+            const int32_t len = lt->lout - lt->lin, d = lt->lsh + (code == 0x25 ? len : -len);
+            if (lt->lin + d >= 0 && lt->lout + d <= TM_MAXPOS) lt->lsh = d;
+            return 1;
+        }
+        if (pressed && SHIFT) {                                  /* Shift, loop off: previous / next bar (R246's tempo, from tape 0) */
             const int64_t bar_q8 = (int64_t)4 * 60 * SR * 256 * 256 / bpm_q8(), h = (int64_t)tm_head_pos(sel) << 8, m = 2000 << 8;
             int64_t k = code == 0x25 ? (h + m) / bar_q8 + 1 : (h - m <= 0 ? 0 : (h - m - 1) / bar_q8);
             const int32_t v = (int32_t)(k * bar_q8 >> 8);
@@ -933,6 +958,7 @@ int tfs_key(int code, int pressed)                               /* key thread: 
     if (!pressed) return 1;
     volatile tm_track *tr = &tm_tr[sel];
     const int32_t h = tm_head_pos(sel);
+    tr->lsh = 0;                                                 /* a loop set by hand drops a scheduled move */
     if (code == 0x2D) { tr->lin = h; tr->lset = 1; if (tr->lout <= tr->lin) tr->lon = 0; }   /* s1: in (marker even if off) */
     else if (code == 0x2E) {                                     /* s2: out, the loop on */
         tr->lout = h;

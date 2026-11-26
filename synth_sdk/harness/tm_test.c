@@ -83,6 +83,28 @@ int main(void)
     tm_tr[2].stop = 0;
     run(500000 + 12 * 64, 2, 64);
     assert(head[2] == hs + ((int64_t)2 * 64 << 32));
+    /* Shift + > on a looping track: the next loop range is scheduled and taken at the wrap, the head at the same
+     * place in it (stock tape's loop move) */
+    tm_tr[2].lin = 2048; tm_tr[2].lout = 6144; tm_tr[2].lon = 1;
+    run(600000, 3, 64);                                                  /* the transport runs on (no resync) */
+    tm_set_head(2, 6144 - 100); tm_tr[2].lsh = 4096;
+    run(600000 + 3 * 64, 1, 64);
+    assert(tm_tr[2].lsh == 4096 && tm_tr[2].lin == 2048 && head[2] >> 32 == 6144 - 36);   /* no wrap yet */
+    run(600000 + 4 * 64, 1, 64);
+    assert(tm_tr[2].lsh == 0 && tm_tr[2].lin == 6144 && tm_tr[2].lout == 10240);
+    assert(head[2] >> 32 == 6144 + 28);                                  /* 6108 + 64 wrapped, then moved by 4096 */
+    run(600000 + 5 * 64, 70, 64);
+    assert(head[2] >> 32 >= 6144 && head[2] >> 32 < 10240);              /* it loops in the new range */
+    /* PLAY with a range scheduled: the move at once, the head at the same place in the new range */
+    run(600000 + 75 * 64, 1, 64);
+    {   const int64_t hp = head[2] >> 32; const int32_t lin0 = tm_tr[2].lin;
+        tm_tr[2].lsh = -4096; tm_ljump[2] = 1;
+        run(600000 + 76 * 64, 1, 64);
+        assert(tm_tr[2].lsh == 0 && tm_tr[2].lin == lin0 - 4096 && tm_ljump[2] == 0);
+        const int64_t hn = head[2] >> 32;
+        assert(hn == hp + 64 - 4096 || hn == hp + 64 - 4096 - 4096);   /* (or it wrapped in this block) */
+    }
+    tm_tr[2].lon = 0;
     printf("tm ok (loads %u, misses %u)\n", tm_loads, tm_miss);
     return 0;
 }
