@@ -143,6 +143,9 @@ static const uint8_t ql_mute_bit[4] = { 0x01, 0x04, 0x08, 0x40 };
 static inline int ql_mark_quad(unsigned hi) { return (hi & 0xB2) == 0xA0; }
 #define FOX_MARK 0xA6                                        /* the dropped "fox" LFO (docs/63): its words still load, as silent quad */
 #define POND_MARK 0xA7                                       /* "pond" LFO (docs/64): four competing species */
+#define TILT_MARK 0xAA                                       /* "tilt" LFO (lfo/ql_tilt.h): its parameters in the patch JSON */
+int ql_is_tilt(const int16_t *w);
+static int tl_apply(int pos, int pass);
 
 typedef struct { uint8_t wave, sync, smooth, off, rate, type, tgt, tl, tk; int8_t amt; int16_t a128; uint32_t inc, phoff; uint8_t bloom, mute; } ql_lfo;   /* bloom: the pond's chaos */
 /* sv: the slewed waveform value; val: what everything reads = sv scaled by the mute gain (1 - mc / 32768; mc 0 = not
@@ -184,7 +187,7 @@ static int ql_is_old(const int16_t *w)
 static int ql_is_fox(const int16_t *w) { return ((uint16_t)w[7] >> 8) == FOX_MARK; }   /* dropped: read as an old set */
 int ql_is_pond(const int16_t *w) { return ((uint16_t)w[7] >> 8) == POND_MARK; }
 /* every hook (apply / trigger stubs, range check, read, screen, keys): quad, pond, old and dropped fox words */
-int ql_is_quad(const int16_t *w) { return ql_mark_quad((uint16_t)w[7] >> 8) || ql_is_fox(w) || ql_is_pond(w) || ql_is_old(w); }
+int ql_is_quad(const int16_t *w) { return ql_mark_quad((uint16_t)w[7] >> 8) || ql_is_fox(w) || ql_is_pond(w) || ql_is_tilt(w) || ql_is_old(w); }
 
 /* patch loading validates the 8 LFO words one by one against the LFO type's ranges (parse_patch_json, CALL
  * 0x01A1DF9C at 0x01A042A2, each word in one temporary, words 0..7 in order, stops at the first failure). A failure
@@ -217,6 +220,7 @@ int lfo_range_ok(int type, int i, const int16_t *v)
     int was_bad = *bad, was_oldq = *oldq;
     if (k < 8) lr_st[k].v = 0;                                    /* this parse is done */
     if (((uint16_t)*v >> 8) >= QL_MARK && ((uint16_t)*v >> 8) <= POND_MARK) return 1;   /* quad / fox / pond words */
+    if (((uint16_t)*v >> 8) == TILT_MARK) return 1;               /* tilt */
     if (ql_mark_quad((uint16_t)*v >> 8)) return 1;                /* quad words with muted LFOs */
     if (was_oldq) return 1;                                       /* old quad words */
     return !was_bad;
@@ -496,6 +500,10 @@ int ql_apply_synth(void *self, const int16_t *w, int pass)
     int engine = SYNTH_ENGINE();
     int applied = 0, v = 0;
     for (int k = 0; k < 6; k++) if (SYNTH_LFO_OBJ[k] == self) { v = k; break; }
+    if (ql_is_tilt(w)) {                                          /* tilt (lfo/ql_tilt.h): one shared state, block-timed */
+        if (pass == 0) { uint32_t now = READ_CYCLES(), d = now - voice_cyc[v]; if (d > cpb / 2 && d < cpb * 2) cpb += ((int32_t)(d - cpb)) / 16; voice_cyc[v] = now; }
+        return tl_apply(0, pass);
+    }
     ql_lfo Lb[4], Lvb[4];
     const ql_lfo *L = ql_params(w, 0, -1, Lb);                    /* shared states' parameters */
     const ql_lfo *Lv = ql_params(w, 0, v, Lvb);                   /* this voice's parameters (its own LFO values) */
@@ -529,6 +537,7 @@ static int ql_drum(const int16_t *w, int pass)
 {
     if (pass != 3 && pass != 4) return 0;
     if (!LFO_ON(1)) return 0;
+    if (ql_is_tilt(w)) return tl_apply(1, pass);
     ql_lfo Lb[4]; const ql_lfo *L = ql_params(w, 1, -1, Lb);
     ql_advance_pos(1, L);
     int engine = DRUM_ENGINE(), applied = 0;
@@ -551,6 +560,7 @@ int ql_apply_fx(void *self, const int16_t *w, int pass)
     if (pass != 2 && pass != 5) return 0;                         /* 2 = synth FX, 5 = drum FX */
     int pos = pass == 5;
     if (!LFO_ON(pos)) return 0;
+    if (ql_is_tilt(w)) return tl_apply(pos, pass);
     int fxtype = pos ? DRUM_FX_TYPE() : SYNTH_FX_TYPE();
     int applied = 0;
     ql_lfo Lb[4]; const ql_lfo *L = ql_params(w, pos, -1, Lb);
@@ -596,12 +606,12 @@ static void ql_trigger(int pos, int v, const int16_t *w)
 }
 void ql_trig_synth(void *self, const int16_t *w)
 {
-    if (!ql_is_quad(w)) return;                                   /* MIDI LFO: original is a bare RTS */
+    if (!ql_is_quad(w) || ql_is_tilt(w)) return;                  /* MIDI LFO: original is a bare RTS (tilt: no note-on restart) */
     int v = -1;
     for (int k = 0; k < 6; k++) if (SYNTH_LFO_OBJ[k] == self) { v = k; break; }
     ql_trigger(0, v, w);
 }
-void ql_trig_drum(void *self, const int16_t *w) { (void)self; if (ql_is_quad(w)) ql_trigger(1, -1, w); }
+void ql_trig_drum(void *self, const int16_t *w) { (void)self; if (ql_is_quad(w) && !ql_is_tilt(w)) ql_trigger(1, -1, w); }
 void ql_trig_fx(void *self, const int16_t *w) { (void)self; (void)w; }   /* shared restarts happen in the voice trigger */
 
 /* ---- controls (KeyHandler thread, via dispatcher.c key/knob hooks) ---- */
@@ -857,4 +867,5 @@ static void ql_screen_update(void *scr, int dt)
 const op1_screen_t SCREEN_quadlfo = { ql_screen_init, ql_screen_update };
 
 #include "ql_pond.h"                                       /* the pond LFO (docs/64): words, DSP, controls, screen */
+#include "ql_tilt.h"                                       /* the tilt LFO (One-To-Many TILT): storage, apply, controls, screen */
 #include "ql_master.h"                                     /* the master LFO: page 2 of this code */

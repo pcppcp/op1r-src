@@ -330,6 +330,12 @@ extern int  ql_is_pond(const int16_t *w);
 extern void ql_press(int pos, int knob);
 extern void ql_turn(int16_t *w, int pos, int knob, int delta, int shift);
 extern const op1_screen_t SCREEN_quadlfo;
+extern const op1_screen_t SCREEN_tiltlfo;                          /* tilt LFO (lfo/ql_tilt.h) */
+extern int  ql_is_tilt(const int16_t *w);
+extern int  tl_turn(int pos, int knob, int delta, int shift), tl_press(int pos, int knob);
+extern void tl_save(int pos, int slot);
+static uint32_t tilt_scr[32], tilt_vt[10];
+static int tilt_scr_ready;
 #define READ_LFO_PARAM ((void *(*)(int, int))0x01A293BC)
 #define MIDI_LFO_SCREEN_ID 0x1C
 static uint32_t ql_scr[32], ql_vt[10], pond_scr[32], pond_vt[10];   /* quad / pond LFO screens (dropped fox words: quad's) */
@@ -448,7 +454,8 @@ int lfo_name_eq(const char *name, const dstring *s)
     const char *p = s->cap > 15 ? s->u.ptr : s->u.buf;
     if (streq_n(p, name, s->size)) return 1;
     return name[0] == 'm' && name[1] == 'i' && name[2] == 'd' && name[3] == 'i' && !name[4]
-        && (streq_n(p, "quad", s->size) || streq_n(p, "fox", s->size) || streq_n(p, "pond", s->size));   /* pond / dropped fox: same class */
+        && (streq_n(p, "quad", s->size) || streq_n(p, "fox", s->size) || streq_n(p, "pond", s->size)
+            || streq_n(p, "tilt", s->size));   /* pond / tilt / dropped fox: same class */
 }
 
 static const int16_t *lfo_words(int pos, int slot)
@@ -665,6 +672,12 @@ void *screens_ctor_hook(void)
         pond_vt[3 * 2 + 1] = (uint32_t)SCREEN_pondlfo.update;
         pond_vt[4 * 2 + 1] = (uint32_t)SCREEN_pondlfo.init;
         pond_scr[3] = (uint32_t)pond_vt;
+        SCREEN_CTOR(tilt_scr, MIDI_LFO_SCREEN_ID, "tiltlfo.svg");   /* tilt LFO (lfo/ql_tilt.h) */
+        SCREEN_TABLE[MIDI_LFO_SCREEN_ID] = saved;
+        for (int i = 0; i < 10; i++) tilt_vt[i] = ITER_SCREEN_VT[i];
+        tilt_vt[3 * 2 + 1] = (uint32_t)SCREEN_tiltlfo.update;
+        tilt_vt[4 * 2 + 1] = (uint32_t)SCREEN_tiltlfo.init;
+        tilt_scr[3] = (uint32_t)tilt_vt;
     }
     {                                                            /* resource monitor screen object */
         void *saved = SCREEN_TABLE[CLOCK_SCREEN_ID];
@@ -899,6 +912,10 @@ void screens_load_hook(void *table)
     if (pond_scr[2]) {
         pond_scr[0] = (uint32_t)SVG_LOAD((void *)pond_scr[2]);
         if (pond_scr[0]) { SCREEN_pondlfo.init(pond_scr); pond_scr_ready = 1; }
+    }
+    if (tilt_scr[2]) {
+        tilt_scr[0] = (uint32_t)SVG_LOAD((void *)tilt_scr[2]);
+        if (tilt_scr[0]) { SCREEN_tiltlfo.init(tilt_scr); tilt_scr_ready = 1; }
     }
     if (sm_scr[2]) {                                             /* resource monitor (slot 0x2A on T1) */
         sm_scr[0] = (uint32_t)SVG_LOAD((void *)sm_scr[2]);
@@ -1357,6 +1374,15 @@ void key_event_hook(int code, int pressed)
     }
     if (sb_key(custom_engine_page(), code, pressed) && pressed) { swallowed[code] = 1; return; }     /* engine sample browser (screens/sbrowse.c) */
     if (code >= 0x3B && code <= 0x3E && quad_lfo_page()) {      /* quad LFO: press selects LFO 1..4 */
+        {   int pos = lfo_page_pos(), slot = lfo_page_slot(pos);
+            const int16_t *w = lfo_words(pos, slot);
+            if (ql_is_tilt(w)) {                                 /* tilt: the presses toggle (sync, mod depths, inst / env) */
+                if (pressed && !*(volatile uint8_t *)0x01DD7F78 && tl_press(pos, press_knob[code - 0x3B])) {
+                    tl_save(pos, slot); PATCH_SET_LFO(PATCH_OBJ(pos, slot), w);
+                }
+                if (pressed) { swallowed[code] = 1; return; }
+            }
+        }
         if (pressed && *(volatile uint8_t *)0x01DD7F78) {        /* Shift + push: mute / unmute that LFO */
             int pos = lfo_page_pos();
             int16_t *w = (int16_t *)lfo_words(pos, lfo_page_slot(pos));
@@ -1505,6 +1531,12 @@ void knob_event_hook(int knob, int16_t *delta)
     if (knob >= 0 && knob < 4 && quad_lfo_page()) {              /* quad LFO: edit the selected LFO */
         int pos = lfo_page_pos();
         int16_t *w = (int16_t *)lfo_words(pos, lfo_page_slot(pos));
+        if (ql_is_tilt(w)) {                                     /* tilt (lfo/ql_tilt.h): its parameters, saved in the patch JSON */
+            if (tl_turn(pos, knob, *delta, *(volatile uint8_t *)0x01DD7F78)) {
+                tl_save(pos, lfo_page_slot(pos)); PATCH_SET_LFO(PATCH_OBJ(pos, lfo_page_slot(pos)), w);
+            }
+            return;
+        }
         int16_t before[8];
         for (int i = 0; i < 8; i++) before[i] = w[i];
         ql_turn(w, pos, knob, *delta, *(volatile uint8_t *)0x01DD7F78);
@@ -1680,6 +1712,7 @@ int lfo_screen_select(void)                    /* ScreenId::for_lfo case 4 -> st
         int pos = lfo_page_pos();
         const int16_t *w = lfo_words(pos, lfo_page_slot(pos));
         SCREEN_TABLE[MIDI_LFO_SCREEN_ID] = ql_is_pond(w) ? (pond_scr_ready ? (void *)pond_scr : midi_lfo_screen)
+                                         : ql_is_tilt(w) ? (tilt_scr_ready ? (void *)tilt_scr : midi_lfo_screen)
                                          : ql_is_quad(w) ? (void *)ql_scr : midi_lfo_screen;   /* case 4 = midi class */
     }
     return MIDI_LFO_SCREEN_ID;
@@ -1687,7 +1720,8 @@ int lfo_screen_select(void)                    /* ScreenId::for_lfo case 4 -> st
 static int quad_lfo_page(void)
 {
     return CURRENT_SCREEN == MIDI_LFO_SCREEN_ID && ((ql_scr_ready && SCREEN_TABLE[MIDI_LFO_SCREEN_ID] == (void *)ql_scr)
-                                                  || (pond_scr_ready && SCREEN_TABLE[MIDI_LFO_SCREEN_ID] == (void *)pond_scr));
+                                                  || (pond_scr_ready && SCREEN_TABLE[MIDI_LFO_SCREEN_ID] == (void *)pond_scr)
+                                                  || (tilt_scr_ready && SCREEN_TABLE[MIDI_LFO_SCREEN_ID] == (void *)tilt_scr));
 }
 
 /* Lazy plugin pages (docs/79, after kennel's kn_screens.c / docs/svg-lazy.md): engine, FX and sequencer pages are

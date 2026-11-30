@@ -5,6 +5,8 @@
  * With "render": prints JSON frames (screen states) for harness/render_quadlfo.py. */
 #include "../screens/op1r_settings.c"
 #include "../lfo/quadlfo.c"
+#include "../lfo/tilt/engine.c"                              /* the tilt LFO's engine (lfo/ql_tilt.h) */
+int host_tl_slot, host_tl_tmode;
 #define BPS   689                                  /* audio blocks per second (64 frames at 44.1 kHz) */
 #define BPS_L 689L
 #include <math.h>
@@ -31,21 +33,22 @@ void host_fx_knob_mod(int16_t *m, const int16_t *rg, int16_t *p) { n_fx++; last_
 void host_env_mod(int k, int16_t *m, void *p) { (void)p; n_env++; last_idx = k; last_mod = *m; if (abs(*m) > max_mod) max_mod = (int16_t)abs(*m); }
 
 /* screen mocks */
-#define MAXL 512
+#define MAXL 8192
 static char node_id[8][16]; static int32_t node_m[8][9]; static int nnodes;
 static struct { int32_t x0, y0, x1, y1, w; uint8_t c[4]; } lines[MAXL]; static int nlines;
 void *host_find_node(void *s, const char *id) { (void)s; snprintf(node_id[nnodes], 16, "%s", id); return (void *)(intptr_t)(++nnodes); }
 void host_node_set_transform(void *n, const int32_t *m) { memcpy(node_m[(intptr_t)n - 1], m, 36); }
 void host_screen_draw(void *s, int dt) { (void)s; (void)dt; nlines = 0; }
 void *host_raster(void) { return &nlines; }
+void host_dim_all(void *r);
 void host_raster_line(void *r, const void *a, const void *b, int32_t w, const uint8_t *c)
 { (void)r; const op1_pt *p = a, *q = b; if (nlines < MAXL) { lines[nlines].x0 = p->x; lines[nlines].y0 = p->y; lines[nlines].x1 = q->x; lines[nlines].y1 = q->y; lines[nlines].w = w; memcpy(lines[nlines].c, c, 4); nlines++; } }
 
 typedef struct { int32_t x, y, size; uint8_t c[4]; char s[32]; } htext_t;   /* stock font stand-in (pond screen) */
-static htext_t *texts[32]; static int ntexts;
+static htext_t *texts[64]; static int ntexts;
 void *host_text_ctor(void *o, int32_t x, int32_t y, int32_t z, const uint8_t *c) { htext_t *t = o; t->x = x; t->y = y; t->size = z; memcpy(t->c, c, 4); t->s[0] = 0; return o; }
 void host_text_set(void *t, const char *s) { snprintf(((htext_t *)t)->s, 32, "%s", s); }
-void host_text_draw(void *t, void *r, const int32_t *m) { (void)r; (void)m; if (ntexts < 32) texts[ntexts++] = t; }
+void host_text_draw(void *t, void *r, const int32_t *m) { (void)r; (void)m; if (ntexts < 64) texts[ntexts++] = t; }
 
 int host_lfo_range_ok(int type, int i, const int16_t *v) { (void)type; (void)i; return *v >= 0 && *v <= 0x3FFF; }   /* stand-in: midi ranges */
 /* a patch parse as parse_patch_json does it: words 0..7 through one temporary (*tmp), stopping at the first failure */
@@ -53,6 +56,7 @@ typedef struct { const int16_t *w; int16_t *tmp; int i, r; } lr_parse;
 static void lr_step(lr_parse *p) { if (p->r && p->i < 8) { *p->tmp = p->w[p->i]; p->r = lfo_range_ok(4, p->i, p->tmp); p->i++; } }
 static int lr_run(lr_parse *p, int to) { while (p->r && p->i < to) lr_step(p); return p->r; }
 
+void host_dim_all(void *r) { (void)r; for (int i = 0; i < nlines; i++) for (int k = 0; k < 3; k++) lines[i].c[k] = (uint8_t)(lines[i].c[k] * 2 / 5); }   /* Raster::dim_all stand-in */
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
 /* current-format words: freq(rate 0..63, wave, sync, smooth, offset), ctrl(type, target 0..11, amount -31..31) */
@@ -87,11 +91,83 @@ static void frame_json(const char *label)
     ntexts = 0;
 }
 
+/* tilt LFO (lfo/ql_tilt.h): marker, routes per pass, depth, sync, controls */
+static void tilt_checks(void)
+{
+    int16_t w[8] = { 0, 0, 0, 0, 0, 0, 0, (int16_t)0xAA00 };
+    CHECK(ql_is_tilt(w) && ql_is_quad(w) && !ql_is_pond(w) && !ql_mark_quad(0xAA), "tilt: marker 0xAA is tilt, a quad-class set, not a quad mute variant");
+    { int16_t tmp; lr_parse pr = { w, &tmp, 0, 1 }; CHECK(lr_run(&pr, 8), "tilt: its words pass the patch range check"); }
+    host_tl_slot = 0; host_pos = 0; tl_have[0][0] = 0;
+    short *p = tl_par(0, 0);
+    CHECK(p[TL_SPEED] == 130 && p[tl_param(0, TL_DEPTH)] == 500 && p[tl_param(4, TL_TARGET)] == -1, "tilt: defaults (1 s, depth 50 %%, targets off)");
+    n_synth = n_env = n_fx = 0;
+    for (int b = 0; b < 50; b++) { host_cycles += cpb; ql_apply_synth(host_lfo_obj[0], w, 0); ql_apply_synth(host_lfo_obj[0], w, 1); ql_apply_fx(0, w, 2); }
+    CHECK(!n_synth && !n_env && !n_fx, "tilt: no target, no call (%d %d %d)", n_synth, n_env, n_fx);
+    /* A -> synth knob blue, depth 100 %; B -> envelope green; C -> FX white */
+    p[tl_param(0, TL_TARGET)] = 0; p[tl_param(0, TL_DEPTH)] = 1000;
+    p[tl_param(1, TL_ENV)] = 1; p[tl_param(1, TL_TARGET)] = 1;
+    p[tl_param(2, TL_FX)] = 2;
+    n_synth = n_env = n_fx = 0; max_mod = 0;
+    int idx_ok = 1;
+    for (int b = 0; b < 700; b++) {
+        host_cycles += cpb;
+        ql_apply_synth(host_lfo_obj[0], w, 0); if (n_synth && last_idx != 0) idx_ok = 0;
+        ql_apply_synth(host_lfo_obj[0], w, 1); if (n_env && last_idx != 1) idx_ok = 0;
+        ql_apply_fx(0, w, 2);
+    }
+    CHECK(n_synth == 700 && n_env == 700 && n_fx == 700 && idx_ok, "tilt: routes per pass (knob %d, env %d, fx %d, idx %d)", n_synth, n_env, n_fx, idx_ok);
+    CHECK(max_mod > 32000, "tilt: depth 100 %% reaches full scale (%d)", max_mod);
+    { int calls = 0; for (int k = 0; k < 6; k++) { host_cycles += 1000; int n0 = n_synth; ql_apply_synth(host_lfo_obj[k], w, 0); calls += n_synth - n0; }
+      CHECK(tlr[0].osc.ticks > 0 && calls == 6, "tilt: every voice applies, the engine ticks once per block"); }
+    /* 1 s period (speed 130): about one cycle per 689 blocks */
+    { unsigned ph0 = tlr[0].osc.phase[2]; for (int b = 0; b < 689; b++) { host_cycles += cpb; tl_advance(0); }
+      int d = (int)(tlr[0].osc.phase[2] - ph0); CHECK(abs(d) < (1 << 25), "tilt: speed 1000 ms = 1 Hz (phase off by %d)", d); }
+    /* sync 1/4 at 120 bpm = 2 Hz: C's phase is the clock's */
+    host_tempo_rate = 1662149u * 120; p[TL_SYNC_PARAM] = 1; p[TL_DIV_PARAM] = 9;   /* 1/4 */
+    host_tl_tmode = 2; host_cycles += cpb; tl_advance(0);
+    { unsigned ph0 = tlr[0].osc.phase[2]; for (int b = 0; b < 689; b++) { host_cycles += cpb; tl_advance(0); }
+      int d = (int)(tlr[0].osc.phase[2] - ph0); CHECK(abs(d) < (1 << 26), "tilt: sync 1/4 at 120 bpm = two cycles a second (off by %d)", d); }
+    p[TL_SYNC_PARAM] = 0; host_tl_tmode = 0;
+    /* controls: tilt +10 % a detent, Shift + turn = page, press green = tilt depth */
+    tlf[0][0].page = 0; tl_gest.burst = 0;
+    CHECK(tl_turn(0, 1, 1024, 0) && p[TL_TILT] == 10, "tilt: green turn = tilt +1 %% (x10) (%d)", p[TL_TILT]);
+    tl_turn(0, 0, 1024, 1); CHECK(tlf[0][0].page == 1, "tilt: Shift + turn = the next page (A)");
+    CHECK(tl_turn(0, 2, 1024, 0) && p[tl_param(0, TL_TARGET)] == 1, "tilt: page A white = target green");
+    tl_turn(0, 0, -1024, 1); tl_press(0, 1); CHECK(tlf[0][0].tilt_depth == 1, "tilt: green press = tilt mod depth");
+    tl_press(0, 0); CHECK(p[TL_SYNC_PARAM] == 1, "tilt: blue press = sync"); tl_press(0, 0);
+    tl_have[0][0] = 0;
+}
+static void tilt_frames(void)
+{
+    host_tl_slot = 0; host_pos = 0; host_tempo_rate = 1662149u * 120; tl_have[0][0] = 0;
+    memset(&tlr[0], 0, sizeof tlr[0]);
+    short *p = tl_par(0, 0);
+    int16_t w[8] = { 0, 0, 0, 0, 0, 0, 0, (int16_t)0xAA00 };
+    p[TL_TILT] = 1000; p[tl_param(0, TL_TARGET)] = 0; p[tl_param(2, TL_FX)] = 1; p[tl_param(4, TL_TARGET)] = 3;
+    for (int b = 0; b < 300; b++) { host_cycles += cpb; ql_apply_synth(host_lfo_obj[0], w, 0); }
+    struct { const char *label; int page, shift, tilt, rot, wave; } fr[] = {
+        { "TILT: tilt 100 %, rot 0 (as the author's preview)", 0, 0, 1000, 0, 0 },
+        { "TILT: tilt -40 %, rot 90 deg, A tri / E square", 0, 0, -400, 500, 1 },
+        { "TILT page A: sine, depth 50 %, target blue, fx off", 1, 0, 1000, 0, 0 },
+        { "SHIFT: pages TILT A B C D E", 0, 1, 1000, 0, 0 } };
+    for (unsigned k = 0; k < sizeof fr / sizeof fr[0]; k++) {
+        p[TL_TILT] = (short)fr[k].tilt; p[TL_ROTATE] = (short)fr[k].rot;
+        p[tl_param(0, TL_WAVE)] = (short)(fr[k].wave ? TL_TRIANGLE : TL_SINE); p[tl_param(4, TL_WAVE)] = (short)(fr[k].wave ? TL_SQUARE : TL_SINE);
+        tlf[0][0].page = (uint8_t)fr[k].page; host_shift = fr[k].shift;
+        for (int b = 0; b < 70; b++) { host_cycles += cpb; ql_apply_synth(host_lfo_obj[0], w, 0); }
+        tl_shash[0] = 0;
+        SCREEN_tiltlfo.update(0, 16);
+        frame_json(fr[k].label);
+    }
+    host_shift = 0;
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 0; i < 8192; i++) host_sine[i] = (int16_t)lrint(32767.0 * sin(2 * M_PI * i / 8192.0));
     static int objs[6]; for (int i = 0; i < 6; i++) host_lfo_obj[i] = &objs[i];
     int render = argc > 1 && !strcmp(argv[1], "render");
+    if (argc > 1 && !strcmp(argv[1], "tilt")) { tilt_frames(); return 0; }
 
     /* frequency range: inc per 128-sample block -> Hz */
     double fmin = ql_inc(0) / 4294967296.0 * 44100 / 64, fmax = ql_inc(32767) / 4294967296.0 * 44100 / 64;
@@ -559,6 +635,7 @@ int main(int argc, char **argv)
         CHECK(a && b2 && v_st[2][2].val == 0 && v_st[2][3].val == 0, "muted voice LFOs stay at 0, the others move");
     }
 
+    tilt_checks();
     if (!render) { printf(fails ? "%d FAILED\n" : "OK: all quad LFO checks pass\n", fails); return fails != 0; }
 
     /* screen frames */

@@ -1,0 +1,4 @@
+TILT LFO engine (engine.c, engine.h, tables.h) and lfo/shared/mod_range.h: from "One-To-Many" 1.0 (TILT 1.0.1) by
+Volker Junginger / ESC_CODE, https://github.com/VolkerJunginger/OP-1, GPL-3.0-or-later. Unchanged; the op1r glue
+(lfo/ql_tilt.h: storage, apply passes, tempo clock, page) is ported from its tilt.c / wave_view.h / parameter_icons.h.
+Used in op1r with the author's agreement.

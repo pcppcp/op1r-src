@@ -293,6 +293,7 @@ FX_SCREEN_SVG = 'fxgeneric.svg'
 QUAD_LFO_SVG = 'display/quadlfo.svg'
 SYSMON_SVG = 'display/sysmon.svg'
 POND_LFO_SVG = 'display/pondlfo.svg'
+TILT_LFO_SVG = 'display/tiltlfo.svg'   # tilt LFO (lfo/ql_tilt.h): drawn in code
 USBOUT_SVG = 'display/usbout.svg'
 ITERLAB_SVG = 'display/iterlab.svg'   # stock iter screen (op1repacker iter-lab.svg, MIT)
 # quad LFO defaults (lfo/quadlfo.c: 128-bit stream, LFO i at bit 30 i: rate 6 | sync 1 | wave 3 | smooth 3 | offset 3 |
@@ -416,7 +417,7 @@ def gen_table(engs, fxs):
 def build(engs, fxs):
     os.makedirs(os.path.join(HERE, 'build'), exist_ok=True)
     gen_table(engs, fxs)
-    srcs = ['dispatcher.c', 'build/engines_table.c', 'lfo/quadlfo.c', 'seq/seq_core.c', 'seq/plk.c', 'seq/tombola.c', 'screens/iterlab.c', 'screens/sysmon.c', 'screens/pcpage.c', 'screens/usbtrack.c', 'screens/tr_rs.S', 'screens/usbout.c', 'tape/markers.c', 'screens/oblique.c', 'build/oblique_data.c', 'tape/countin.c', 'seqdev/ms_core.c', 'seqdev/ms_fw.c', 'seqdev/ms_draw.c', 'midi/mx.c', 'midi/pclk.c', 'midi/ccmap.c', 'screens/overlay.c', 'plugload/plugload.c', 'boottime.c', 'build/l1_runtime.c', 'dsp/outstage.c', 'dsp/outstage_l1.c', 'dsp/eq.c', 'dsp/fir.S', 'dsp/eq_l1.c', 'dsp/fir_l1.S', 'dsp/mix.c', 'dsp/mix_l1.S', 'dsp/dec.c', 'dsp/dec_l1.S', 'dsp/dc.c', 'dsp/cw.c', 'dsp/mon.c', 'plugload/op1p_load.c', 'screens/settings.c', 'screens/stxt.c', 'tape/punch.c', 'screens/sampedit.c', 'tape/erase.c', 'tape/safewrite.c', 'tape/tm.c', 'tape/tm_loop.S', 'tape/sl_mix.S', 'tape/tm_l1.S', 'screens/tfscreen.c', 'screens/slotown.c', 'screens/fxshiftx.c', 'patch_sql.c', 'dsp/declick.c', 'engplus/ep.c', 'engplus/ep_dsp.c', 'engplus/ep_dsp_bf.S', 'tape/mixdrop.c', 'crash.c', 'safeboot.c', 'patchjob.c', 'l1pool.c', 'patch_repair.c', 'drumplus/dp_core.c', 'samplerplus/sp_core.c', 'devupd/du.c', 'devupd/du_fw.c', 'screens/duprompt.c', 'screens/sbrowse.c', 'screens/fxgroups.c', 'screens/guiskip.c', 'screens/fxroute.c', 'screens/mixaux.c', 'screens/scalepg.c', 'screens/op1r_settings.c', 'bgsave.c', 'scale/sc_core.c', 'scale/sc_fw.c', 'input/in_host.c', 'dsp/coop/coop_fast.c'] + ['dsp/coop/%s_fast.S' % n for n in ('dsynth', 'cwo', 'punch', 'phone', 'nitro', 'grid', 'spring', 'delay', 'phase', 'voltage')] + [s for e in engs for s in [e['source']] + e.get('extra_sources', [])] + [s for f in fxs for s in [f['source']] + f.get('extra_sources', [])]
+    srcs = ['dispatcher.c', 'build/engines_table.c', 'lfo/quadlfo.c', 'lfo/tilt/engine.c', 'seq/seq_core.c', 'seq/plk.c', 'seq/tombola.c', 'screens/iterlab.c', 'screens/sysmon.c', 'screens/pcpage.c', 'screens/usbtrack.c', 'screens/tr_rs.S', 'screens/usbout.c', 'tape/markers.c', 'screens/oblique.c', 'build/oblique_data.c', 'tape/countin.c', 'seqdev/ms_core.c', 'seqdev/ms_fw.c', 'seqdev/ms_draw.c', 'midi/mx.c', 'midi/pclk.c', 'midi/ccmap.c', 'screens/overlay.c', 'plugload/plugload.c', 'boottime.c', 'build/l1_runtime.c', 'dsp/outstage.c', 'dsp/outstage_l1.c', 'dsp/eq.c', 'dsp/fir.S', 'dsp/eq_l1.c', 'dsp/fir_l1.S', 'dsp/mix.c', 'dsp/mix_l1.S', 'dsp/dec.c', 'dsp/dec_l1.S', 'dsp/dc.c', 'dsp/cw.c', 'dsp/mon.c', 'plugload/op1p_load.c', 'screens/settings.c', 'screens/stxt.c', 'tape/punch.c', 'screens/sampedit.c', 'tape/erase.c', 'tape/safewrite.c', 'tape/tm.c', 'tape/tm_loop.S', 'tape/sl_mix.S', 'tape/tm_l1.S', 'screens/tfscreen.c', 'screens/slotown.c', 'screens/fxshiftx.c', 'patch_sql.c', 'dsp/declick.c', 'engplus/ep.c', 'engplus/ep_dsp.c', 'engplus/ep_dsp_bf.S', 'tape/mixdrop.c', 'crash.c', 'safeboot.c', 'patchjob.c', 'l1pool.c', 'patch_repair.c', 'drumplus/dp_core.c', 'samplerplus/sp_core.c', 'devupd/du.c', 'devupd/du_fw.c', 'screens/duprompt.c', 'screens/sbrowse.c', 'screens/fxgroups.c', 'screens/guiskip.c', 'screens/fxroute.c', 'screens/mixaux.c', 'screens/scalepg.c', 'screens/op1r_settings.c', 'bgsave.c', 'scale/sc_core.c', 'scale/sc_fw.c', 'input/in_host.c', 'dsp/coop/coop_fast.c'] + ['dsp/coop/%s_fast.S' % n for n in ('dsynth', 'cwo', 'punch', 'phone', 'nitro', 'grid', 'spring', 'delay', 'phase', 'voltage')] + [s for e in engs for s in [e['source']] + e.get('extra_sources', [])] + [s for f in fxs for s in [f['source']] + f.get('extra_sources', [])]
     objs = []
     cmds = []
     if os.environ.get('OP1R_WDOG', '1') == '1': srcs += ['wdog.c', 'wdog_nmi.S']   # hang detector (wdog.c, docs/18), on by default (OP1R_WDOG=0: off)
@@ -778,6 +779,9 @@ def patch_db(dbp, engs, fxs):
     if not c.execute("SELECT 1 FROM lfo_types WHERE type='pond'").fetchone():   # pond LFO (docs/64), marker 0xA7
         lid = c.execute('SELECT MAX(id) FROM lfo_types').fetchone()[0] + 1
         c.execute('INSERT INTO lfo_types VALUES (?,?,?)', (lid, 'pond', json.dumps(POND_LFO_DEFAULTS)))
+    if not c.execute("SELECT 1 FROM lfo_types WHERE type='tilt'").fetchone():   # tilt LFO (lfo/ql_tilt.h): marker 0xAA only,
+        lid = c.execute('SELECT MAX(id) FROM lfo_types').fetchone()[0] + 1    # its parameters in the patch JSON "op1r_lfo"
+        c.execute('INSERT INTO lfo_types VALUES (?,?,?)', (lid, 'tilt', json.dumps([0, 0, 0, 0, 0, 0, 0, 0xAA00 - 0x10000])))
     # sequencers (docs/44) are plugin files: the loader adds / removes their seq_types rows
     # drum+ is a plugin file (docs/43): the loader adds / removes its drum_types row (id 2)
     c.commit()
@@ -832,7 +836,7 @@ def main(opz=False, release=False, plugin_files='all', builtin=''):
     for e in engs:
         assert e['name'] not in BUILTIN and e['name'].islower() and len(e['name']) <= 15, e['name']
     stock = set(os.listdir(os.path.join(SRC_FW, 'content', 'display')))
-    for f in (QUAD_LFO_SVG, POND_LFO_SVG, SYSMON_SVG, USBOUT_SVG):  # (oblique reuses usbout.svg: empty)
+    for f in (QUAD_LFO_SVG, POND_LFO_SVG, TILT_LFO_SVG, SYSMON_SVG, USBOUT_SVG):  # (oblique reuses usbout.svg: empty)
         assert os.path.basename(f) not in stock, f'{f} clashes with a stock content/display file'
     for e in engs + fxs + seqs:                  # never replace a firmware screen (boot assert "Can't find SVG object")
         if e.get('screen'):
@@ -875,6 +879,7 @@ def main(opz=False, release=False, plugin_files='all', builtin=''):
     shutil.copy(os.path.join(HERE, QUAD_LFO_SVG), os.path.join(disp, os.path.basename(QUAD_LFO_SVG)))
     shutil.copy(os.path.join(HERE, SYSMON_SVG), os.path.join(disp, os.path.basename(SYSMON_SVG)))
     shutil.copy(os.path.join(HERE, POND_LFO_SVG), os.path.join(disp, os.path.basename(POND_LFO_SVG)))
+    shutil.copy(os.path.join(HERE, TILT_LFO_SVG), os.path.join(disp, os.path.basename(TILT_LFO_SVG)))
     shutil.copy(os.path.join(HERE, USBOUT_SVG), os.path.join(disp, os.path.basename(USBOUT_SVG)))
     shutil.copy(os.path.join(HERE, ITERLAB_SVG), os.path.join(disp, os.path.basename(ITERLAB_SVG)))
     src_svg = os.path.join(HERE, 'display', FX_SCREEN_SVG)
