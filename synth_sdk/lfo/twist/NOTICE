@@ -1,0 +1,4 @@
+TWIST LFO engine (engine.c, engine.h, tables.h): from "One-To-Many" 1.0 (TWIST 1.0.1) by
+Volker Junginger / ESC_CODE, https://github.com/VolkerJunginger/OP-1, GPL-3.0-or-later. Unchanged; the op1r glue
+(lfo/ql_tilt.h: storage, apply passes, tempo clock, page) is ported from its twist.c (via TILT's port) / wave_view.h / parameter_icons.h.
+Used in op1r with the author's agreement.

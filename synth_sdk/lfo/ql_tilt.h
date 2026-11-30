@@ -7,18 +7,21 @@
  * metronome rate, the controls and the page (wave_view.h / parameter_icons.h drawn with our raster lines and stroke
  * font). Included at the end of lfo/quadlfo.c. */
 #include "tilt/engine.h"
+#include "twist/engine.h"                                       /* TWIST (the same lanes: random morph + fold), marker 0xAB */
 #ifndef OP1_TEXT_SIZE                                           /* host: harness stand-ins (as the pond screen) */
 #define OP1_TEXT_SIZE 0xA4
 #endif
 
 int ql_is_tilt(const int16_t *w) { return ((uint16_t)w[7] >> 8) == TILT_MARK; }
+int ql_is_twist(const int16_t *w) { return ((uint16_t)w[7] >> 8) == TWIST_MARK; }
+int ql_is_esc(const int16_t *w) { return ql_is_tilt(w) || ql_is_twist(w); }       /* either: this file's code */
 
 /* ---- parameters per synth / drum slot ---- */
 #define TLD 0,500,0,-1,-1
 static const short tl_defaults[TL_PARAMS] = { 130, 0, 0, 0, 0, 130, 0, 0, 0, TL_DEFAULT_DIV, TLD, TLD, TLD, TLD, TLD };
 #undef TLD
 static short tlp[2][8][TL_PARAMS];
-static uint8_t tl_have[2][8];
+static uint8_t tl_have[2][8], tl_kindof[2][8];               /* kind of the stored values: 0 tilt, 1 twist */
 #ifndef OP1_HOST
 #define TL_DIM_ALL(r) ((void (*)(void *))0x01A2357A)(r)              /* Raster::dim_all: darkens what is drawn (opus_page_dim) */
 #define TL_SLOT(pos)  (*(volatile int *)((pos) ? 0xFF8016D8 : 0xFF8016D4) & 7)
@@ -30,17 +33,23 @@ void host_dim_all(void *r);
 #define TL_SLOT(pos)  ((void)(pos), host_tl_slot)
 #define TL_TMODE()    (host_tl_tmode)
 #endif
-static short *tl_par(int pos, int slot)
+static int tl_kind(int pos) { return ql_is_twist(PAGE_WORDS(pos & 1)); }   /* the current slot's LFO */
+static short *tl_par(int pos, int slot)                          /* (TWIST's defaults are TILT's) */
 {
     pos &= 1; slot &= 7;
-    if (!tl_have[pos][slot]) { for (int i = 0; i < TL_PARAMS; i++) tlp[pos][slot][i] = tl_defaults[i]; tl_have[pos][slot] = 1; }
+    const int k = slot == TL_SLOT(pos) ? tl_kind(pos) : tl_kindof[pos][slot];
+    if (!tl_have[pos][slot] || tl_kindof[pos][slot] != k) {     /* none yet, or the other kind's: defaults */
+        for (int i = 0; i < TL_PARAMS; i++) tlp[pos][slot][i] = tl_defaults[i];
+        tl_have[pos][slot] = 1; tl_kindof[pos][slot] = (uint8_t)k;
+    }
     return tlp[pos][slot];
 }
 static short *tl_cur(int pos) { return tl_par(pos, TL_SLOT(pos)); }
-static __attribute__((unused)) void tl_sanitize(short *p)                                 /* ranges as tilt.c's edits keep them */
+static __attribute__((unused)) void tl_sanitize(short *p, int k)                                 /* ranges as tilt.c's edits keep them */
 {
     p[TL_SPEED] = (short)tl_clamp(p[TL_SPEED], 0, 200); p[TL_MOD_RATE] = (short)tl_clamp(p[TL_MOD_RATE], 0, 200);
-    p[TL_TILT] = (short)tl_clamp(p[TL_TILT], -1000, 1000); p[TL_ROTATE] = (short)tl_clamp(p[TL_ROTATE], -1000, 1000);
+    const int lo = k ? 0 : -1000;                                /* twist: random / fold 0..1000 */
+    p[TL_TILT] = (short)tl_clamp(p[TL_TILT], lo, 1000); p[TL_ROTATE] = (short)tl_clamp(p[TL_ROTATE], lo, 1000);
     p[TL_TDEPTH] = (short)tl_clamp(p[TL_TDEPTH], 0, 1000); p[TL_RDEPTH] = (short)tl_clamp(p[TL_RDEPTH], 0, 1000);
     p[TL_MOD_SOURCE] = (short)tl_clamp(p[TL_MOD_SOURCE], 0, 4); p[TL_MOD_MODE] = (short)(p[TL_MOD_MODE] == 1);
     p[TL_SYNC_PARAM] = (short)(p[TL_SYNC_PARAM] == 1); p[TL_DIV_PARAM] = (short)tl_clamp(p[TL_DIV_PARAM], 0, TL_DIV_COUNT - 1);
@@ -70,7 +79,7 @@ void tl_save(int pos, int slot)                                  /* KeyHandler: 
     void *json = (uint8_t *)TJ_PATCH(pos & 1, slot) + 4, *o = TJ_KEY(json, "op1r_lfo");
     const short *p = tl_par(pos, slot);
     uint32_t tmp[4];
-    TJ_FROM_STR(tmp, "tilt"); TJ_ASSIGN(TJ_KEY(o, "type"), tmp); TJ_DTOR(tmp, 2);
+    TJ_FROM_STR(tmp, tl_kindof[pos & 1][slot & 7] ? "twist" : "tilt"); TJ_ASSIGN(TJ_KEY(o, "type"), tmp); TJ_DTOR(tmp, 2);
     void *a = TJ_KEY(o, "v");
     for (unsigned k = 0; k < TL_PARAMS; k++) { TJ_FROM_INT(tmp, p[k]); TJ_ASSIGN(TJ_IDX(a, k), tmp); TJ_DTOR(tmp, 2); }
 }
@@ -82,31 +91,38 @@ void tl_slot_loaded(int drum, int slot, const void *op)          /* drumplus/dp_
     const void *t = TJ_CGET(op, "type"), *a = TJ_CGET(op, "v");
     if (!t || tj_type(t) != 4 || !a || tj_type(a) != 6 || TJ_SIZE(a) != TL_PARAMS) return;
     const char *s = *(const char *const *)t;
-    if (!s || s[0] != 't' || s[1] != 'i' || s[2] != 'l' || s[3] != 't' || s[4]) return;
+    int k;
+    if (s && s[0] == 't' && s[1] == 'i' && s[2] == 'l' && s[3] == 't' && !s[4]) k = 0;
+    else if (s && s[0] == 't' && s[1] == 'w' && s[2] == 'i' && s[3] == 's' && s[4] == 't' && !s[5]) k = 1;
+    else return;
     for (unsigned k = 0; k < TL_PARAMS; k++) {
         const void *v = TJ_IDX((void *)a, k);
         if (tj_type(v) != 1 && tj_type(v) != 2) return;
         p[k] = (short)*(const int32_t *)v;
     }
-    tl_sanitize(p);
-    tl_have[drum & 1][slot & 7] = 1;
+    tl_sanitize(p, k);
+    tl_have[drum & 1][slot & 7] = 1; tl_kindof[drum & 1][slot & 7] = (uint8_t)k;
 }
 #endif
 
 /* ---- runtime per synth / drum (the current slot's sound) ---- */
 typedef struct {
     struct tl_state osc;
-    uint32_t cyc; uint64_t tq; uint8_t playing, slot, init;
+    struct tw_state tw;                                         /* TWIST's (one of the two runs, by tl_kind) */
+    uint32_t cyc; uint64_t tq; uint8_t playing, slot, init, kind;
     int32_t sum[3][4]; uint8_t mask[3];                           /* knob / env / fx sums per target, as tilt.c's routes */
 } tl_rt;
 static tl_rt tlr[2];
+static const short *tl_out(const tl_rt *s) { return s->kind ? s->tw.out : s->osc.out; }
+static int tl_ready(const tl_rt *s) { return s->kind ? (int)s->tw.ready : (int)s->osc.ready; }
+static unsigned tl_ticks(const tl_rt *s) { return s->kind ? s->tw.ticks : s->osc.ticks; }
 static void tl_routes(tl_rt *s, const short *p)
 {
     for (int g = 0; g < 3; g++) { s->mask[g] = 0; for (int j = 0; j < 4; j++) s->sum[g][j] = 0; }
     for (int i = 0; i < TL_COUNT; i++) {
         const int b = tl_param(i, 0), g = p[b + TL_ENV] != 0, t = p[b + TL_TARGET], f = p[b + TL_FX];
         if ((unsigned)t >= 4 && (unsigned)f >= 4) continue;
-        const int d = tl_scale_depth(s->osc.out[i], p[b + TL_DEPTH]);
+        const int d = tl_scale_depth(tl_out(s)[i], p[b + TL_DEPTH]);
         if ((unsigned)t < 4) { s->mask[g] |= (uint8_t)(1 << t); s->sum[g][t] += d; }
         if ((unsigned)f < 4) { s->mask[2] |= (uint8_t)(1 << f); s->sum[2][f] += d; }
     }
@@ -118,15 +134,18 @@ static void tl_advance(int pos)
     tl_rt *s = &tlr[pos & 1];
     const short *p = tl_cur(pos);
     const uint32_t now = READ_CYCLES(), slot = (uint32_t)TL_SLOT(pos);
-    if (!s->init || s->slot != slot) {                           /* another sound: the engine starts again */
+    const int kind = tl_kind(pos);
+    if (!s->init || s->slot != slot || s->kind != kind) {        /* another sound / LFO: the engine starts again */
         for (unsigned k = 0; k < sizeof s->osc; k++) ((uint8_t *)&s->osc)[k] = 0;
-        s->slot = (uint8_t)slot; s->init = 1; s->cyc = now;
+        for (unsigned k = 0; k < sizeof s->tw; k++) ((uint8_t *)&s->tw)[k] = 0;
+        s->tw.seed = 0x74776973u ^ ((uint32_t)(pos & 1) << 20) ^ (slot * 0x9e3779b9u);   /* (twist.c: per instrument / slot) */
+        s->slot = (uint8_t)slot; s->init = 1; s->cyc = now; s->kind = (uint8_t)kind;
     } else {
         const uint32_t d = now - s->cyc;
-        if (s->osc.ready && d < cpb - cpb / 4) return;
+        if (tl_ready(s) && d < cpb - cpb / 4) return;
     }
     unsigned n = 1;
-    if (s->osc.ready) { const uint32_t d = now - s->cyc; n = (d + cpb / 2) / cpb; if (n < 1) n = 1; if (n > 16) n = 16; }
+    if (tl_ready(s)) { const uint32_t d = now - s->cyc; n = (d + cpb / 2) / cpb; if (n < 1) n = 1; if (n > 16) n = 16; }
     s->cyc = now;
     const uint64_t per = (uint64_t)TEMPO_RATE() * 6u;             /* ticks per block, Q32 (rate: 8 cycles a beat per 2 blocks) */
     const int32_t tm = TL_TMODE(), play = tm == 1 || tm == 2;
@@ -139,8 +158,10 @@ static void tl_advance(int pos)
         c.ticks = (unsigned)(s->tq >> 32); c.frac = (unsigned)(s->tq >> 16) & 65535u; c.playing = play;
         c.phase = (unsigned)((s->tq % ((uint64_t)nd << 32)) / nd);
         c.step = (unsigned)(per / nd);
-        tl_tick_clock_stride(&s->osc, p, &c, n);
-    } else tl_tick_clock_stride(&s->osc, p, 0, n);
+        if (kind) { struct tw_clock cw = { c.phase, c.step, c.ticks, c.frac, c.playing }; tw_tick_clock_stride(&s->tw, p, &cw, n); }
+        else tl_tick_clock_stride(&s->osc, p, &c, n);
+    } else if (kind) tw_tick_clock_stride(&s->tw, p, 0, n);
+    else tl_tick_clock_stride(&s->osc, p, 0, n);
     tl_routes(s, p);
 }
 /* the passes (as quadlfo.c): synth 0 knobs, 1 envelope, 2 FX; drums 3 knobs, 4 envelope, 5 FX */
@@ -194,8 +215,8 @@ int tl_turn(int pos, int knob, int delta, int shift)
         if (knob == 0) {
             if (p[TL_SYNC_PARAM] == 1) { p[TL_DIV_PARAM] = (short)tl_clamp(tl_division(p) - st, 0, TL_DIV_COUNT - 1); return 1; }
             idx = TL_SPEED; hi = 200; scale = -1;
-        } else if (knob == 1) { idx = f->tilt_depth ? TL_TDEPTH : TL_TILT; lo = f->tilt_depth ? 0 : -1000; scale = 10; }
-        else if (knob == 2) { idx = f->rotate_depth ? TL_RDEPTH : TL_ROTATE; lo = f->rotate_depth ? 0 : -1000; scale = 10; }
+        } else if (knob == 1) { idx = f->tilt_depth ? TL_TDEPTH : TL_TILT; lo = f->tilt_depth || tl_kind(pos) ? 0 : -1000; scale = 10; }   /* twist: random */
+        else if (knob == 2) { idx = f->rotate_depth ? TL_RDEPTH : TL_ROTATE; lo = f->rotate_depth || tl_kind(pos) ? 0 : -1000; scale = 10; }   /* twist: fold */
         else if (p[TL_MOD_MODE] == 1) { idx = TL_MOD_SOURCE; hi = 4; numeric = 0; }
         else { idx = TL_MOD_RATE; hi = 200; scale = -1; }
     } else {
@@ -273,12 +294,18 @@ static void tl_icon(void *r, int x, int y, int icon)            /* parameter_ico
         {5,0, 5,10, -1, 2,3, 5,0, 8,3, -1, 2,7, 5,10, 8,7, -2},                                              /* depth */
         {3,1, 7,1, 9,3, 9,7, 7,9, 3,9, 1,7, 1,3, 3,1, -1, 3,5, 7,5, -1, 5,3, 5,7, -2},                       /* target */
         {0,5, 2,5, 3,2, 5,9, 7,5, 10,5, -2},                                                                 /* fx */
+        {0,0, 10,0, 10,10, 0,10, 0,0, -2},                                                                   /* random (+ dots) */
+        {0,1, 10,1, -1, 0,9, 2,5, 4,4, 6,6, 8,9, 10,9, -2},                                                  /* fold */
     };
     const signed char *q = paths[icon];
     while (*q != -2) {
         int fx = q[0], fy = q[1]; q += 2;
         while (*q >= 0) { tl_pline(r, x + fx, y + fy, x + q[0], y + q[1], tl_grey); fx = q[0]; fy = q[1]; q += 2; }
         if (*q == -1) q++;
+    }
+    if (icon == 8) {                                             /* random: five dots */
+        static const uint8_t d[5][2] = { { 2, 2 }, { 8, 2 }, { 5, 5 }, { 2, 8 }, { 8, 8 } };
+        for (int k = 0; k < 5; k++) qline(r, OP1_Q10(x + d[k][0]), OP1_Q10(y + d[k][1]) + 0x200, OP1_Q10(x + d[k][0] + 1), OP1_Q10(y + d[k][1]) + 0x200, 0x400, tl_grey);
     }
 }
 /* stock font text objects (lower case; position, size and colour fixed per object, the string set when it changes):
@@ -319,12 +346,57 @@ static void tl_period_text(char *t, int idx)
 }
 static const char *tl_tname(int t) { static const char *const n[] = { "blue", "green", "white", "red" }; return t < 0 || t > 3 ? "off" : n[t]; }
 static void tl_div_text(char *t, int i) { t[0] = 0; tl_cat(t, tl_div_name(i)); }   /* "1/16d" */
-static void tl_base(void *r, const short *p, const tl_focus *f, int vt, int vr, int speed)
+/* twist.c's bounded RDP: Q8 samples, at most 0.5 px off the curve (fewer strokes) */
+static void tw_simplify(const short *y, int segments, unsigned *keep)
+{
+    unsigned char lo[145], hi[145]; unsigned top = 1;
+    for (int i = 0; i < 5; i++) keep[i] = 0;
+    keep[0] = 1u; keep[(unsigned)segments >> 5] |= 1u << ((unsigned)segments & 31u);
+    lo[0] = 0; hi[0] = (unsigned char)segments;
+    while (top) {
+        unsigned a = lo[--top], b = hi[top], best = 0; int err = 0;
+        for (unsigned i = a + 1; i < b; i++) { int e = ((int)y[i] - y[a]) * (int)(b - a) - ((int)y[b] - y[a]) * (int)(i - a); if (e < 0) e = -e; if (e > err) { err = e; best = i; } }
+        if (best && err > 128 * (int)(b - a)) {
+            keep[best >> 5] |= 1u << (best & 31u);
+            lo[top] = (unsigned char)a; hi[top++] = (unsigned char)best;
+            lo[top] = (unsigned char)best; hi[top++] = (unsigned char)b;
+        }
+    }
+}
+static void tw_lane(void *r, const short *p, const tl_focus *f, int j, int vrand, int vfold, int speed, unsigned seed)
+{
+    const int which = f->page ? f->page - 1 : j, mid = f->page ? 37 : 12 + j * 13, amp = f->page ? 29 : 5;
+    const tl_view v = tl_wview(f->page ? -1 : j, 5, mid);
+    const unsigned cycles = tw_plot_cycles(speed, vrand, which);
+    const int sh = f->page || cycles > 6u * 65536u ? 1 : 2, pstep = 1 << sh, seg = 288 >> sh;
+    const unsigned step = (unsigned)(((uint64_t)cycles << 16) / (unsigned)seg);
+    const int wave = tl_clamp(p[tl_param(which, TL_WAVE)], 0, 4), morph = tw_morph(vrand, which), fold = tw_morph(vfold, which);
+    unsigned ph = 0, cyc = 0, keep[5];
+    short y[145];
+    y[0] = (short)(mid * 256 - (int)tw_sample(ph, cyc, seed, which, wave, morph, fold) * amp * 256 / 32768);
+    for (int i = 1; i <= seg; i++) {
+        const unsigned old = ph; ph += step; cyc += ph < old;
+        y[i] = (short)(mid * 256 - (int)tw_sample(ph, cyc, seed, which, wave, morph, fold) * amp * 256 / 32768);
+    }
+    if (!f->page) tl_t(r, TT_LET + which, v.left - 15, (tl_wy(v, mid * 256) + 128) / 256 - 5, 9, tl_txt, tl_letters[which]);
+    tw_simplify(y, seg, keep);
+    int last = 0; tl_plot[which][0] = y[0];
+    for (int i = 1; i <= seg; i++) if (keep[(unsigned)i >> 5] & (1u << ((unsigned)i & 31u))) {
+        const int x = last * pstep, wd = (i - last) * pstep;
+        qline(r, TQ8(tl_wx(v, x)), TQ8(tl_wy(v, y[last])), TQ8(tl_wx(v, i * pstep)), TQ8(tl_wy(v, y[i])), which == 2 ? 0x800 : 0x600, tl_wave_c[which]);
+        int fr = (int)y[last] * 65536; const int inc = ((int)y[i] - y[last]) * 65536 / wd;
+        for (int px = 1; px < wd; px++) { fr += inc; tl_plot[which][x + px] = (short)(fr / 65536); }
+        tl_plot[which][x + wd] = y[i];
+        last = i;
+    }
+}
+static void tl_base(void *r, const short *p, const tl_focus *f, int vt, int vr, int speed, int kind, unsigned seed)
 {
     const int n = f->page ? 1 : 5;
     char t[24];
     tl_grid_draw(r, f->page ? 0 : 5);
     for (int j = 0; j < n; j++) {
+        if (kind) { tw_lane(r, p, f, j, vt, vr, speed, seed); continue; }
         const int which = f->page ? f->page - 1 : j, mid = f->page ? 37 : 12 + j * 13, amp = f->page ? 29 : 5;
         const tl_view v = tl_wview(f->page ? -1 : j, 5, mid);
         unsigned ph = tl_plot_offset(vr, which);
@@ -348,13 +420,13 @@ static void tl_base(void *r, const short *p, const tl_focus *f, int vt, int vr, 
         tl_label(r, 0, "speed", 0);
         if (p[TL_SYNC_PARAM] == 1) tl_div_text(t, tl_division(p)); else tl_period_text(t, p[TL_SPEED]);
         tl_value(r, 0, t);
-        tl_pair(r, 1, "tilt", "mod", f->tilt_depth, 33);
-        tl_pair(r, 2, "rot", "mod", f->rotate_depth, 34);
+        tl_pair(r, 1, kind ? "rnd" : "tilt", "mod", f->tilt_depth, 33);
+        tl_pair(r, 2, kind ? "fold" : "rot", "mod", f->rotate_depth, 34);
         tl_pair(r, 3, "ms", "lfo", p[TL_MOD_MODE] == 1, 34);
-        tl_label(r, 1, "tilt", 1);
+        tl_label(r, 1, kind ? "rand" : "tilt", kind ? 8 : 1);
         tl_cat(tl_num(t, p[f->tilt_depth ? TL_TDEPTH : TL_TILT] / 10), "%"); tl_value(r, 1, t);
-        tl_label(r, 2, "rot", 2);
-        if (f->rotate_depth) { tl_cat(tl_num(t, p[TL_RDEPTH] / 10), "%"); tl_value(r, 2, t); }
+        tl_label(r, 2, kind ? "fold" : "rot", kind ? 9 : 2);
+        if (f->rotate_depth || kind) { tl_cat(tl_num(t, p[f->rotate_depth ? TL_RDEPTH : TL_ROTATE] / 10), "%"); tl_value(r, 2, t); }
         else { tl_cat(tl_num(t, p[TL_ROTATE] * 180 / 1000), " deg"); tl_value(r, 2, t); }
         tl_label(r, 3, "mod", 3);
         if (p[TL_MOD_MODE] == 1) tl_cat(tl_cat(t, "lfo "), tl_letters[tl_clamp(p[TL_MOD_SOURCE], 0, 4)]); else tl_period_text(t, p[TL_MOD_RATE]);
@@ -379,7 +451,7 @@ static void tl_markers(void *r, const short *p, const tl_rt *s, const tl_focus *
     for (int j = 0; j < n; j++) {
         const int which = f->page ? f->page - 1 : j, b = tl_param(which, 0);
         if ((unsigned)p[b + TL_TARGET] > 3 && (unsigned)p[b + TL_FX] > 3) continue;   /* (no target: no dot, as tilt.c) */
-        const int sx = (int)s->osc.visual_dot[which] * 288 / 256;
+        const int sx = (int)(s->kind ? s->tw.visual_dot[which] : s->osc.visual_dot[which]) * 288 / 256;
         const tl_view v = tl_wview(f->page ? -1 : j, 5, f->page ? 37 : 12 + j * 13);
         tl_dot(r, TQ8(tl_wx(v, sx)), TQ8(tl_wy(v, tl_plot[which][sx])), tl_txt);
     }
@@ -396,25 +468,27 @@ static void tl_screen_update(void *scr, int dt)
     if (!LFO_ON(pos) || READ_CYCLES() - s->cyc > 4 * cpb) tl_advance(pos);   /* audio idle (or the LFO off): the page moves on */
     uint32_t ph = 2166136261u;
     for (int i = 0; i < TL_PARAMS; i++) ph = (ph ^ (uint16_t)p[i]) * 16777619u;
-    if (ph != tl_phash[pos] || s->osc.ticks - tl_plot_tick[pos] >= 64u) {   /* the curves: edits at once, else ~10.8 Hz */
-        tl_phash[pos] = ph; tl_plot_tick[pos] = s->osc.ticks;
-        tl_pt[pos] = (int16_t)(s->osc.ready ? s->osc.visual_tilt : tl_clamp(p[TL_TILT], -1000, 1000));
-        tl_pr[pos] = (int16_t)(s->osc.ready ? s->osc.visual_rotate : tl_clamp(p[TL_ROTATE], -1000, 1000));
-        tl_ps[pos] = (int16_t)(p[TL_SYNC_PARAM] == 1 && s->osc.ready ? tl_rate_index(s->osc.last_base) : tl_clamp(p[TL_SPEED], 0, 200));
+    const int kind = tl_kind(pos), rdy = tl_ready(s) && s->kind == kind;
+    if (ph != tl_phash[pos] || tl_ticks(s) - tl_plot_tick[pos] >= 64u) {   /* the curves: edits at once, else ~10.8 Hz */
+        tl_phash[pos] = ph; tl_plot_tick[pos] = tl_ticks(s);
+        tl_pt[pos] = (int16_t)(rdy ? (kind ? s->tw.visual_random : s->osc.visual_tilt) : tl_clamp(p[TL_TILT], kind ? 0 : -1000, 1000));
+        tl_pr[pos] = (int16_t)(rdy ? (kind ? s->tw.visual_fold : s->osc.visual_rotate) : tl_clamp(p[TL_ROTATE], kind ? 0 : -1000, 1000));
+        tl_ps[pos] = (int16_t)(p[TL_SYNC_PARAM] == 1 && rdy ? (kind ? tw_rate_index(s->tw.last_base) : tl_rate_index(s->osc.last_base))
+                                                             : tl_clamp(p[TL_SPEED], 0, 200));
     }
     const int vt = tl_pt[pos], vr = tl_pr[pos], sp = tl_ps[pos];
     const uint32_t sh = (ph ^ (uint32_t)(vt + 1000) * 97u ^ (uint32_t)(vr + 1000) * 193u ^ (uint32_t)sp * 71u)
-                        + f->page * 19u + f->tilt_depth * 11u + f->rotate_depth * 7u + (uint32_t)slot * 1021u + (SHIFT_HELD() ? 0x5A5Au : 0);
+                        + f->page * 19u + f->tilt_depth * 11u + f->rotate_depth * 7u + (uint32_t)slot * 1021u + (SHIFT_HELD() ? 0x5A5Au : 0) + (uint32_t)kind * 0x3C3Cu;
     if (sh != tl_shash[pos]) { tl_shash[pos] = sh; op1_screen_static_dirty(scr); }   /* the picture changed: drawn again */
     static const op1_rect_t dyn[1] = { { 14, 2, 316, 82 } };     /* the dots move over the plot */
     op1_screen_regions(scr, dyn, 1);
     void *r = op1_raster();
     if (op1_screen_static(scr)) {
         op1_screen_draw(scr, dt);
-        tl_base(r, p, f, vt, vr, sp);
+        tl_base(r, p, f, vt, vr, sp, kind, s->tw.seed);
         if (SHIFT_HELD()) {                                      /* Shift: the page dimmed, its pages TILT A B C D E (selected: white) */
             TL_DIM_ALL(r);
-            static const char *const pg[6] = { "tilt", "a", "b", "c", "d", "e" };
+            const char *const pg[6] = { kind ? "twist" : "tilt", "a", "b", "c", "d", "e" };
             static const int x[6] = { 12, 88, 130, 172, 214, 256 };
             for (int i = 0; i < 6; i++) tl_t(r, TT_PG + 2 * i + (i != f->page), x[i], 58, 18, i == f->page ? tl_txt : tl_grey, pg[i]);
         }

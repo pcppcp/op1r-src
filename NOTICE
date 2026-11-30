@@ -50,6 +50,8 @@ copyright lines are kept)
   is ESC_CODE's (Volker Junginger) TILT from One-To-Many 1.0 (https://github.com/VolkerJunginger/OP-1, One-To-Many),
   GPL-3.0-or-later; its OPUS glue (tilt.c, wave_view.h, parameter_icons.h) is ported in synth_sdk/lfo/ql_tilt.h. Used
   in op1r with the author's agreement (synth_sdk/lfo/tilt/NOTICE).
+- The twist LFO's engine (synth_sdk/lfo/twist/engine.c, engine.h, tables.h, unchanged) is ESC_CODE's TWIST from the same
+  One-To-Many 1.0, GPL-3.0-or-later, with the author's agreement (synth_sdk/lfo/twist/NOTICE); glue in lfo/ql_tilt.h.
 
 THIRD-PARTY CODE (MIT License, compatible with the GPL; their notices are kept)
 - Fixed-point ports of Mutable Instruments Clouds and the Elements reverb: original code (c) 2014 Emilie Gillet,

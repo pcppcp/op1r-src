@@ -6,6 +6,15 @@
 #include "../screens/op1r_settings.c"
 #include "../lfo/quadlfo.c"
 #include "../lfo/tilt/engine.c"                              /* the tilt LFO's engine (lfo/ql_tilt.h) */
+#define div_ticks tw_div_ticks_tab                            /* (one file here: the two engines' statics renamed) */
+#define div_names tw_div_names_tab
+#define mul_high tw_mul_high_
+#define div1000 tw_div1000_
+#include "../lfo/twist/engine.c"                             /* and twist's */
+#undef div_ticks
+#undef div_names
+#undef mul_high
+#undef div1000
 int host_tl_slot, host_tl_tmode;
 #define BPS   689                                  /* audio blocks per second (64 frames at 44.1 kHz) */
 #define BPS_L 689L
@@ -95,6 +104,7 @@ static void frame_json(const char *label)
 static void tilt_checks(void)
 {
     int16_t w[8] = { 0, 0, 0, 0, 0, 0, 0, (int16_t)0xAA00 };
+    memcpy(host_lfo_words, w, 16);
     CHECK(ql_is_tilt(w) && ql_is_quad(w) && !ql_is_pond(w) && !ql_mark_quad(0xAA), "tilt: marker 0xAA is tilt, a quad-class set, not a quad mute variant");
     { int16_t tmp; lr_parse pr = { w, &tmp, 0, 1 }; CHECK(lr_run(&pr, 8), "tilt: its words pass the patch range check"); }
     host_tl_slot = 0; host_pos = 0; tl_have[0][0] = 0;
@@ -136,6 +146,24 @@ static void tilt_checks(void)
     tl_turn(0, 0, -1024, 1); tl_press(0, 1); CHECK(tlf[0][0].tilt_depth == 1, "tilt: green press = tilt mod depth");
     tl_press(0, 0); CHECK(p[TL_SYNC_PARAM] == 1, "tilt: blue press = sync"); tl_press(0, 0);
     tl_have[0][0] = 0;
+    /* twist: marker 0xAB, the same routes; RANDOM 0 = five sines, 100 % = E differs; fold 0..1000; kind switch = defaults */
+    int16_t t2[8] = { 0, 0, 0, 0, 0, 0, 0, (int16_t)0xAB00 };
+    memcpy(host_lfo_words, t2, 16);
+    CHECK(ql_is_twist(t2) && ql_is_esc(t2) && ql_is_quad(t2) && !ql_mark_quad(0xAB) && !ql_is_tilt(t2), "twist: marker 0xAB");
+    { int16_t tmp; lr_parse pr = { t2, &tmp, 0, 1 }; CHECK(lr_run(&pr, 8), "twist: its words pass the patch range check"); }
+    p = tl_par(0, 0);
+    CHECK(tl_kindof[0][0] == 1 && p[TL_TILT] == 0 && p[tl_param(0, TL_TARGET)] == -1, "twist: own defaults (random 0)");
+    p[tl_param(4, TL_TARGET)] = 2; p[tl_param(4, TL_DEPTH)] = 1000;
+    n_synth = 0; max_mod = 0;
+    for (int b = 0; b < 700; b++) { host_cycles += cpb; ql_apply_synth(host_lfo_obj[0], t2, 0); }
+    CHECK(n_synth == 700 && last_idx == 2 && max_mod > 30000 && tlr[0].kind == 1, "twist: E -> knob white, full depth (%d, %d)", n_synth, max_mod);
+    { int same = 1; for (int k = 1; k < 5; k++) if (tw_sample(0x40000000u, 0, 7, k, 0, tw_morph(0, k), 0) != tw_sample(0x40000000u, 0, 7, 0, 0, 0, 0)) same = 0;
+      CHECK(same, "twist: RANDOM 0 = all five the same sine"); }
+    { int d = 0; for (unsigned ph = 0; ph < 0xF0000000u; ph += 0x10000000u) d |= tw_sample(ph, 0, 7, 4, 0, tw_morph(1000, 4), 0) != tw_sample(ph, 0, 7, 0, 0, 0, 0);
+      CHECK(d, "twist: RANDOM 100 %% moves E off the sine"); }
+    tlf[0][0].page = 0; tl_gest.burst = 0;
+    tl_turn(0, 2, -1024, 0); CHECK(p[TL_ROTATE] == 0, "twist: fold stays >= 0 (%d)", p[TL_ROTATE]);
+    tl_have[0][0] = 0;
 }
 static void tilt_frames(void)
 {
@@ -145,6 +173,7 @@ static void tilt_frames(void)
     int16_t w[8] = { 0, 0, 0, 0, 0, 0, 0, (int16_t)0xAA00 };
     p[TL_TILT] = 1000; p[tl_param(0, TL_TARGET)] = 0; p[tl_param(2, TL_FX)] = 1; p[tl_param(4, TL_TARGET)] = 3;
     for (int b = 0; b < 300; b++) { host_cycles += cpb; ql_apply_synth(host_lfo_obj[0], w, 0); }
+    memcpy(host_lfo_words, w, 16);
     struct { const char *label; int page, shift, tilt, rot, wave; } fr[] = {
         { "TILT: tilt 100 %, rot 0 (as the author's preview)", 0, 0, 1000, 0, 0 },
         { "TILT: tilt -40 %, rot 90 deg, A tri / E square", 0, 0, -400, 500, 1 },
@@ -158,6 +187,25 @@ static void tilt_frames(void)
         tl_shash[0] = 0;
         SCREEN_tiltlfo.update(0, 16);
         frame_json(fr[k].label);
+    }
+    host_shift = 0;
+    /* twist */
+    int16_t t2[8] = { 0, 0, 0, 0, 0, 0, 0, (int16_t)0xAB00 };
+    memcpy(host_lfo_words, t2, 16); tl_have[0][0] = 0; memset(&tlr[0], 0, sizeof tlr[0]);
+    p = tl_par(0, 0);
+    p[tl_param(0, TL_TARGET)] = 0; p[tl_param(2, TL_FX)] = 1; p[tl_param(4, TL_TARGET)] = 3;
+    struct { const char *label; int page, shift, rnd, fold; } tw[] = {
+        { "TWIST: random 100 %, fold 0 (A sine .. E smooth random)", 0, 0, 1000, 0 },
+        { "TWIST: random 60 %, fold 70 %", 0, 0, 600, 700 },
+        { "TWIST page E: random 100 %, fold 70 %", 5, 0, 1000, 700 },
+        { "SHIFT: pages TWIST A B C D E", 0, 1, 1000, 0 } };
+    for (unsigned k = 0; k < sizeof tw / sizeof tw[0]; k++) {
+        p[TL_TILT] = (short)tw[k].rnd; p[TL_ROTATE] = (short)tw[k].fold;
+        tlf[0][0].page = (uint8_t)tw[k].page; host_shift = tw[k].shift;
+        for (int b = 0; b < 70; b++) { host_cycles += cpb; ql_apply_synth(host_lfo_obj[0], t2, 0); }
+        tl_shash[0] = 0;
+        SCREEN_tiltlfo.update(0, 16);
+        frame_json(tw[k].label);
     }
     host_shift = 0;
 }
