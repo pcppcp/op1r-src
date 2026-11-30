@@ -40,39 +40,40 @@ static void reg(void) { op1_fx_shift_ext(&FX_pitchdelay, 3, 1, 5461); }   /* loo
 static void pd_fx_init(int pos) { reg(); pd_init(&st[pos % 3]); }      /* the ring is not cleared: "filled" gates every read */
 
 /* ======================= screen (GUI thread) =======================
- * The echoes as bars from the left, spaced by TIME, each FEEDBACK times the one before; each repeat sits higher (or
- * lower) by the pitch interval plus octave, so the repeats climb or fall. Bottom row as ente. */
-#include "../delayed/esc_ui.h"
+ * ESC_CODE's original Pitch Delay page (his permission): the two children (esc_pitch_art.c, esc_native_screen.c and
+ * pitchdelay.svg unchanged but for the includes; ../delayed/esc_native.h maps their calls). The right column as his:
+ * the pitch shift with the octave under it ("> oct" while white's page 2 edits it), mix with the loop depth under it
+ * ("> loop" while Shift + red edits it). */
+#include "esc_native_screen.h"
+#include "esc_pitch_art.h"
 #pragma GCC push_options
 #pragma GCC optimize("Os")
-static void pd_screen_init(void *scr) { (void)scr; reg(); }
+static void pd_screen_init(void *scr) { reg(); if (native_screen_start(0)) native_screen_init(scr); }
+static int pd_c(int v) { return v < 0 ? 0 : v > 32767 ? 32767 : v; }
 static void pd_screen_update(void *scr, int dt)
 {
     int pos = op1_fx_screen_pos() % 3;
     int16_t wsh[8]; const int16_t *wd = op1_knobs_shown(1, pos, op1_fx_knobs(pos), wsh);
     int16_t par[8]; params(wd, par);
-    int oct = octave(wd), cents = pd_cents(pitch_index(wd)) + oct * 1200;   /* per repeat */
+    const int oct = octave(wd), cents = pd_cents(pitch_index(wd)) + oct * 1200;
     op1_screen_draw(scr, dt);
-    void *r = op1_raster();
-    int32_t sp = Q(8) + par[0] * 52 / 32, fb = par[1] * 2, amp = Q(40);
-    sq_line(r, Q(12), Q(58), Q(308), Q(58), 0x400, C_DIM);       /* the dry pitch */
-    esc_vline(r, Q(16), Q(38), Q(78), Q(3), C_BLUE);             /* the input */
-    for (int k = 0; k < 40; k++) {
-        int32_t x = Q(16) + sp * (k + 1);
-        if (x > Q(306) || amp < Q(2)) break;
-        int32_t y = Q(58) - (int32_t)cents * (k + 1) * 1024 / 50;    /* 2 px per semitone */
-        if (y < Q(14) + amp / 2 || y > Q(102) - amp / 2) break;  /* off the screen: the climb goes on unseen */
-        esc_vline(r, x, y - amp / 2, y + amp / 2, Q(3), C_WHITE);
-        amp = (int32_t)((int64_t)amp * fb >> 15);
-        if (amp > Q(40)) amp = Q(40);
-    }
-    char v[16], *p;
-    esc_ms(v, pd_time(par[0])); esc_row(r, 0, "time", v);
-    esc_pct(v, par[1], 200); esc_row(r, 1, "feedback", v);
-    if (op1_fx_page[pos][2]) { p = v; if (oct > 0) *p++ = '+'; if (oct < 0) *p++ = '-'; p = sq_num(p, (uint32_t)(oct < 0 ? -oct : oct), 1); sq_cat(p, " oct"); esc_row(r, 2, "octave", v); }
-    else esc_row(r, 2, "pitch", pd_pitch_label(pitch_index(wd)));
-    if (op1_shift_held()) { p = sq_num(v, (uint32_t)depth(pos), 1); sq_cat(p, "%"); esc_row(r, 3, "loop depth", v); }
-    else { esc_pct(v, par[3], 100); esc_row(r, 3, "mix", v); }
+    const short ap[4] = { par[0], par[1], par[2], par[3] };
+    pd_art_draw(ap, cents);
+    char tt[24], ft[24], pt[24], mt[24], ot[24], lt[24];
+    fw_snprintf(tt, 24, "%i ms", (pd_time(par[0]) * 10 + 220) / 441);
+    fw_snprintf(ft, 24, "%i%%", pd_c(par[1]) * 200 / 32767);
+    fw_snprintf(pt, 24, "%s", pd_pitch_label(pitch_index(wd)));
+    fw_snprintf(mt, 24, "%i%%", pd_c(par[3]) * 100 / 32767);
+    fw_snprintf(ot, 24, op1_fx_page[pos][2] ? "> oct %+i" : "oct %+i", oct);
+    fw_snprintf(lt, 24, op1_shift_held() ? "> loop %i%%" : "loop %i%%", depth(pos));
+    native_page_text_right(0, 3, 311, 29, 16, OPUS_COLOR_TEXT, pt);
+    native_page_text_right(0, 4, 311, 48, 10, OPUS_COLOR_E3, ot);
+    native_page_text_right(0, 5, 311, 98, 10, OPUS_COLOR_E4, "mix");
+    native_page_text_right(0, 2, 311, 118, 16, OPUS_COLOR_TEXT, mt);
+    native_page_text_right(0, 1, 311, 136, 8, OPUS_COLOR_E4, lt);
+    static const char *const labels[4] = { "time", "feedback", "pitchshift", "" };
+    const char *values[4] = { tt, ft, "", "" };
+    for (int j = 0; j < 4; j++) { native_page_text(0, 16 + j * 2, 0, 0, 0, 0, labels[j]); native_page_text(0, 17 + j * 2, 0, 0, 0, 0, values[j]); }
 }
 #pragma GCC pop_options
 const op1_screen_t SCREEN_pitchdelay = { pd_screen_init, pd_screen_update };

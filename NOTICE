@@ -46,6 +46,9 @@ copyright lines are kept)
   GPL-3.0-or-later, fixed-point ports of Tom Erbe / SoundHack's +delay, +pitchdelay and +bubbler (SoundHack's BSD
   terms in each folder's SoundHack-LICENSE.txt). op1r adds the glue, the screens and two small changes noted in the
   files (delayed: the time slew step per block; bubbler: a 65,536-sample delay line).
+  Their screens are ESC_CODE's original graphics (with his permission): his native screen code and artwork
+  (esc_native_screen.c, esc_*_art.c, the SVGs) unchanged but for the includes; plugins/delayed/esc_native.h maps
+  their OPUS calls onto the firmware.
 - The tilt LFO's engine (synth_sdk/lfo/tilt/engine.c, engine.h, tables.h, synth_sdk/lfo/shared/mod_range.h, unchanged)
   is ESC_CODE's (Volker Junginger) TILT from One-To-Many 1.0 (https://github.com/VolkerJunginger/OP-1, One-To-Many),
   GPL-3.0-or-later; its OPUS glue (tilt.c, wave_view.h, parameter_icons.h) is ported in synth_sdk/lfo/ql_tilt.h. Used

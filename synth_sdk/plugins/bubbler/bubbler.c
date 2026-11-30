@@ -73,60 +73,57 @@ static void bb_fx_init(int pos) { reg(); pos %= 3; bb_init(&st[pos]); cache[pos]
 /* ======================= screen (GUI thread) =======================
  * Each live grain is a bubble: in its own column, rising from the bottom as it plays (falling, red, when reversed),
  * its size from the grain's length; pitched grains green (up) or blue (down). Bottom row as ente. */
-#include "../delayed/esc_ui.h"
+/* ======================= screen (GUI thread) =======================
+ * ESC_CODE's original Bubbler page (his permission): the boy and his bubbles (esc_bubbler_art.c, esc_native_screen.c
+ * and bubbler.svg unchanged but for the includes; ../delayed/esc_native.h maps their calls). The counter reads 1/3 on
+ * the page, 2/3 on the Shift layer, 3/3 on the second Shift layer; the corners show op1r's controls (presses: size,
+ * pitch, filter as his page 3 does: the frequency with the resonance under it). */
+#include "esc_native_screen.h"
+#include "esc_bubbler_art.h"
 #pragma GCC push_options
 #pragma GCC optimize("Os")
-static void bubble(void *r, int32_t x, int32_t y, int32_t rad, const uint8_t *c)   /* an octagon */
-{
-    static const int8_t o[9][2] = { {10,4},{4,10},{-4,10},{-10,4},{-10,-4},{-4,-10},{4,-10},{10,-4},{10,4} };
-    for (int i = 1; i < 9; i++)
-        sq_line(r, x + rad * o[i - 1][0] / 10, y + rad * o[i - 1][1] / 10, x + rad * o[i][0] / 10, y + rad * o[i][1] / 10, Q(2), c);
-}
-static void bb_screen_init(void *scr) { (void)scr; reg(); }
+static void bb_screen_init(void *scr) { reg(); if (native_screen_start(0)) native_screen_init(scr); }
+static int bb_pct(int q15, int full) { q15 = q15 < 0 ? 0 : q15 > 32767 ? 32767 : q15; return (q15 * full + 16383) / 32767; }
 static void bb_screen_update(void *scr, int dt)
 {
     int pos = op1_fx_screen_pos() % 3;
     int16_t wsh[8]; const int16_t *wd = op1_knobs_shown(1, pos, op1_fx_knobs(pos), wsh);
-    const int ps = pitch_step(wd);
+    const int ps = pitch_step(wd), shift = op1_shift_held(), layer2 = shift && op1_fx_shift_layer(pos);
+    const int16_t *x = op1_fx_shift_words(pos);
     op1_screen_draw(scr, dt);
-    void *r = op1_raster();
-    sq_line(r, Q(12), Q(102), Q(308), Q(102), 0x400, C_DIM);
-    const struct bb_state *s = &st[pos];
-    for (int i = 0; i < BB_GRAINS; i++) {
-        const struct bb_grain *g = &s->grain[i];
-        if (!g->active || !g->length) continue;
-        uint32_t len = g->length, age = g->age < len ? g->age : len;
-        int32_t rad = Q(4) + (int32_t)(len > 22050 ? 22050 : len) * 10 / 22050 * 1024;   /* 4 .. 14 px */
-        int32_t travel = Q(84) - 2 * rad, prog = (int32_t)((uint64_t)age * 1024 / len);   /* 0 .. 1024 */
-        int32_t y = g->step < 0 ? Q(14) + rad + (travel * prog >> 10) : Q(98) - rad - (travel * prog >> 10);
-        const uint8_t *c = g->step < 0 ? C_RED : g->step > 4096 + 64 ? C_GREEN : g->step < 4096 - 64 ? C_BLUE : C_WHITE;
-        bubble(r, Q(40 + 32 * i), y, rad, c);
+    const short ap[4] = { (short)op1_fx_param_q15(wd, 0), (short)op1_fx_param_q15(wd, 1),
+                          (short)op1_fx_param_q15(wd, 2), (short)op1_fx_param_q15(wd, 3) };   /* (density: knob 2 as his) */
+    bb_art_draw(0, ap, layer2 ? 2u : shift ? 1u : 0u);
+    const char *lab[4] = { "", "", "", "" };
+    char v[4][16];
+    for (int i = 0; i < 4; i++) v[i][0] = 0;
+    if (layer2) {
+        lab[0] = "pitch var"; fw_snprintf(v[0], 16, "%i%%", bb_pct(x[4], 100));
+        lab[1] = "reso"; fw_snprintf(v[1], 16, "%i%%", bb_pct(x[5], 100));
+    } else if (shift) {
+        lab[0] = "time var"; fw_snprintf(v[0], 16, "%i%%", bb_pct(x[0], 100));
+        lab[1] = "start var"; fw_snprintf(v[1], 16, "%i%%", bb_pct(x[1], 100));
+        lab[2] = "size var"; fw_snprintf(v[2], 16, "%i%%", bb_pct(x[2], 100));
+        lab[3] = "reverse"; fw_snprintf(v[3], 16, "%i%%", bb_pct(x[3], 100));
+    } else {
+        if (op1_fx_page[pos][0]) { lab[0] = "size"; fw_snprintf(v[0], 16, "%i%%", bb_pct(wd[5], 100)); }
+        else { lab[0] = "time"; fw_snprintf(v[0], 16, "%i ms", (bb_time_samples(op1_fx_param_q15(wd, 0)) * 10 + 220) / 441); }
+        if (op1_fx_page[pos][1]) {
+            static const char *const modes[NPITCH] = { "-12 st", "-7 st", "-5 st", "-3 st", "off", "key", "+3 st", "+5 st", "+7 st", "+12 st" };
+            lab[1] = "pitch"; fw_snprintf(v[1], 16, "%s", modes[ps]);
+        } else { lab[1] = "feedback"; fw_snprintf(v[1], 16, "%i%%", bb_pct(op1_fx_param_q15(wd, 1), 95)); }
+        if (op1_fx_page[pos][2]) {                            /* the filter, as his page 3: frequency, resonance under it */
+            const int hz = bb_cutoff(wd[7] > 0 ? wd[7] : 0);
+            char ft[16], rt[24];
+            if (hz >= 1000) fw_snprintf(ft, 16, "%i.%i khz", hz / 1000, hz % 1000 / 100); else fw_snprintf(ft, 16, "%i hz", hz);
+            fw_snprintf(rt, 24, "reso %i%%", bb_pct(x[5], 100));
+            native_page_text_right(0, 2, 311, 29, 16, OPUS_COLOR_TEXT, ft);
+            native_page_text_right(0, 1, 311, 48, 10, OPUS_COLOR_E3, rt);
+            lab[2] = "filter freq";
+        } else { lab[2] = "density"; fw_snprintf(v[2], 16, "%i%%", bb_pct(op1_fx_param_q15(wd, 2), 100)); }
+        lab[3] = "mix"; fw_snprintf(v[3], 16, "%i%%", bb_pct(op1_fx_param_q15(wd, 3), 100));
     }
-    char v[16], *p;
-    if (op1_shift_held()) {                                   /* the Shift layer */
-        const int16_t *x = op1_fx_shift_words(pos);
-        if (op1_fx_shift_layer(pos)) {                        /* layer 2 */
-            esc_pct(v, x[4], 100); esc_row(r, 0, "pitch var", v);
-            esc_pct(v, x[5], 100); esc_row(r, 1, "reso", v);
-            esc_row(r, 2, "", ""); esc_row(r, 3, "", "");
-            return;
-        }
-        esc_pct(v, x[0], 100); esc_row(r, 0, "spread", v);
-        esc_pct(v, x[1], 100); esc_row(r, 1, "jitter", v);
-        esc_pct(v, x[2], 100); esc_row(r, 2, "size var", v);
-        esc_pct(v, x[3], 100); esc_row(r, 3, "reverse", v);
-        return;
-    }
-    if (op1_fx_page[pos][0]) { esc_pct(v, esc_word(wd, 5), 100); esc_row(r, 0, "size", v); }
-    else { esc_ms(v, bb_time_samples(op1_fx_param_q15(wd, 0))); esc_row(r, 0, "time", v); }
-    if (op1_fx_page[pos][1]) {
-        int stp = pitch_st[ps];
-        if (!stp) sq_cat(v, "off"); else if (stp == 99) sq_cat(v, "key"); else { p = v; *p++ = stp > 0 ? '+' : '-'; p = sq_num(p, (uint32_t)(stp < 0 ? -stp : stp), 1); sq_cat(p, " st"); }
-        esc_row(r, 1, "pitch", v);
-    } else { esc_pct(v, op1_fx_param_q15(wd, 1), 95); esc_row(r, 1, "feedback", v); }
-    if (op1_fx_page[pos][2]) { int hz = bb_cutoff(esc_word(wd, 7)); if (hz >= 1000) { p = sq_num(v, (uint32_t)(hz / 1000), 1); *p++ = '.'; p = sq_num(p, (uint32_t)(hz / 100 % 10), 1); sq_cat(p, " khz"); } else { p = sq_num(v, (uint32_t)hz, 1); sq_cat(p, " hz"); } esc_row(r, 2, "filter", v); }
-    else { esc_pct(v, op1_fx_param_q15(wd, 2), 100); esc_row(r, 2, "density", v); }
-    esc_pct(v, op1_fx_param_q15(wd, 3), 100); esc_row(r, 3, "mix", v);
+    for (int j = 0; j < 4; j++) { native_page_text(0, 16 + j * 2, 0, 0, 0, 0, lab[j]); native_page_text(0, 17 + j * 2, 0, 0, 0, 0, v[j]); }
 }
 #pragma GCC pop_options
 const op1_screen_t SCREEN_bubbler = { bb_screen_init, bb_screen_update };

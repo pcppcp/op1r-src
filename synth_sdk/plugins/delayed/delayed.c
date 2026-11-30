@@ -28,6 +28,7 @@ static void params(int pos, const int16_t *p, int16_t par[8])
     par[6] = (int16_t)((x[2] * 6) >> 15);                    /* shape 0..5 */
     par[7] = x[3];                                           /* phase: 16384 = 0 */
 }
+static int esc_c(int v) { return v < 0 ? 0 : v > 32767 ? 32767 : v; }
 static int reso(const int16_t *p) { return ((p[7] > 0 ? p[7] : 0) * 63 + 16383) >> 15; }
 static void dl_fx_render(int pos, int16_t *buf, const int16_t *p)
 {
@@ -50,61 +51,54 @@ static void reg(void)                                        /* the Shift layer 
 }
 static void dl_fx_init(int pos) { reg(); dl_init(&st[pos % 3]); }   /* the ring is not cleared: "filled" gates every read */
 
-/* ======================= screen (GUI thread) =======================
- * The echoes as bars from the left: spaced by TIME, each one FEEDBACK times the one before (capped at full height),
- * swaying sideways with the LFO; the filter darkens the later ones (grey). FREEZE: the bars red and still. Bottom row
- * as ente. */
-#include "esc_ui.h"
+/* The screen: ESC_CODE's original Delayed page (his permission): the running girl and the clock (esc_delay_art.c,
+ * esc_native_screen.c and delayed.svg unchanged but for the includes, esc_native.h maps their OPUS / firmware calls).
+ * The clock grows with TIME, the motion lines with FEEDBACK, the sparkles with FILTER, the figure brightens with MIX;
+ * FREEZE turns the scene to ice, Shift (the LFO) reads 2/2. Values in the corners (stock font). op1r's second Shift
+ * layer (smooth) shows in the first corner. */
+#include "esc_native_screen.h"
+#include "esc_delay_art.h"
 #pragma GCC push_options
 #pragma GCC optimize("Os")
-static uint32_t lfo_ph;                                          /* the screen's own LFO phase (Q32) */
-static void dl_screen_init(void *scr) { (void)scr; reg(); }
-static char *hz(char *v, int h) { char *p; if (h >= 1000) { p = sq_num(v, (uint32_t)(h / 1000), 1); *p++ = '.'; p = sq_num(p, (uint32_t)(h / 100 % 10), 1); return sq_cat(p, " khz"); } p = sq_num(v, (uint32_t)h, 1); return sq_cat(p, " hz"); }
+static void dl_screen_init(void *scr) { reg(); if (native_screen_start(0)) native_screen_init(scr); }
 static void dl_screen_update(void *scr, int dt)
 {
     int pos = op1_fx_screen_pos() % 3;
     int16_t wsh[8]; const int16_t *wd = op1_knobs_shown(1, pos, op1_fx_knobs(pos), wsh);
     int16_t par[8]; params(pos, wd, par);
-    const int frozen = op1_fx_page[pos][3] != 0, shift = op1_shift_held();
+    const int frozen = op1_fx_page[pos][3] != 0, shift = op1_shift_held(), layer2 = shift && op1_fx_shift_layer(pos);
     op1_screen_draw(scr, dt);
-    void *r = op1_raster();
-    int t = dl_time(par[0]);                                     /* samples */
-    int32_t sp = Q(8) + par[0] * 52 / 32;                        /* 8 .. 60 px per echo (TIME is a log knob) */
-    int32_t fb = par[1] * 2, amp = Q(70);                        /* 0 .. 200 % */
-    if (!frozen) lfo_ph += (uint32_t)dl_rate_milli(par[4]) * (uint32_t)(dt > 0 ? dt : 16) * 4295u;   /* mHz x ms */
-    int32_t sway = (int32_t)dl_wave(lfo_ph + ((uint32_t)(uint16_t)par[7] << 17) - 0x80000000u, par[6], 0, 0) * par[5] >> 15;
-    int tone = par[2] >> 8;                                      /* 127: open */
-    sq_line(r, Q(12), Q(98), Q(308), Q(98), 0x400, C_DIM);
-    for (int k = 0; k < 40; k++) {
-        int32_t x = Q(16) + sp * (k + 1) + (frozen ? 0 : (int32_t)((int64_t)sp * (k + 1) * sway >> 17));
-        if (x > Q(306) || amp < Q(2)) break;
-        const uint8_t *c = frozen ? C_RED : k * (127 - tone) > 200 ? C_GREY : C_WHITE;
-        esc_vline(r, x, Q(98) - amp, Q(98), Q(3), c);
-        amp = (int32_t)((int64_t)amp * fb >> 15);
-        if (amp > Q(70)) amp = Q(70);
+    const short ap[4] = { par[0], par[1], par[2], par[3] };
+    dl_art_draw(0, ap, (unsigned)(shift ? 1 : 0) | (frozen ? 2u : 0u));
+    static const char *const labels[3][4] = { { "time", "feedback", "filter freq", "mix" },
+                                              { "lfo freq", "lfo depth", "lfo shape", "lfo phase" }, { "smooth", "", "", "" } };
+    static const char *const shapes[6] = { "sine", "tri", "square", "up", "down", "rand" };
+    char t[4][24];
+    for (int i = 0; i < 4; i++) t[i][0] = 0;
+    if (layer2) fw_snprintf(t[0], 24, "%s", op1_fx_shift_words(pos)[4] >= 16384 ? "on" : "off");
+    else if (shift) {
+        const int rate = (dl_rate_milli(par[4]) + 5) / 10;
+        fw_snprintf(t[0], 24, "%i.%02i hz", rate / 100, rate % 100);
+        fw_snprintf(t[1], 24, "%i%%", esc_c(par[5]) * 100 / 32767);
+        fw_snprintf(t[2], 24, "%s", shapes[par[6] < 0 ? 0 : par[6] > 5 ? 5 : par[6]]);
+        fw_snprintf(t[3], 24, "%i deg", esc_c(par[7]) * 360 / 32767 - 180);
+    } else {
+        const int hz = dl_freq(par[2]);
+        char ft[24], rt[24];
+        fw_snprintf(t[0], 24, "%i ms", (dl_time(par[0]) * 10 + 220) / 441);
+        fw_snprintf(t[1], 24, "%i%%", esc_c(par[1]) * 200 / 32767);
+        fw_snprintf(t[3], 24, "%i%%", esc_c(par[3]) * 100 / 32767);
+        if (hz >= 1000) fw_snprintf(ft, 24, "%i.%i khz", hz / 1000, hz % 1000 / 100); else fw_snprintf(ft, 24, "%i hz", hz);
+        fw_snprintf(rt, 24, op1_fx_page[pos][2] ? "> reso %i%%" : "reso %i%%", reso(wd) * 100 / 63);
+        native_page_text_right(0, 3, 311, 29, 16, OPUS_COLOR_TEXT, ft);   /* the filter: smaller, with its reso under it */
+        native_page_text_right(0, 1, 311, 48, 10, OPUS_COLOR_E3, rt);
+        native_page_text_right(0, 2, 311, 78, 10, OPUS_COLOR_TEXT, frozen ? "freeze" : "");
     }
-    esc_vline(r, Q(16), Q(28), Q(98), Q(3), C_BLUE);             /* the input */
-    char v[16], *p;
-    if (shift && op1_fx_shift_layer(pos)) {                      /* layer 2 */
-        esc_row(r, 0, "smooth", op1_fx_shift_words(pos)[4] >= 16384 ? "on" : "off");
-        esc_row(r, 1, "", ""); esc_row(r, 2, "", ""); esc_row(r, 3, "", "");
-        return;
+    const int L = layer2 ? 2 : shift ? 1 : 0;
+    for (int j = 0; j < 4; j++) {
+        native_page_text(0, 16 + j * 2, 0, 0, 0, 0, labels[L][j]);
+        native_page_text(0, 17 + j * 2, 0, 0, 0, 0, t[j]);
     }
-    if (shift) {                                                 /* the Shift layer: the LFO */
-        static const char *const shapes[6] = { "sine", "tri", "square", "up", "down", "rand" };
-        int m = dl_rate_milli(par[4]); p = sq_num(v, (uint32_t)(m / 1000), 1); *p++ = '.'; p = sq_num(p, (uint32_t)(m / 10 % 100), 2); sq_cat(p, " hz");
-        esc_row(r, 0, "lfo rate", v);
-        esc_pct(v, par[5], 100); esc_row(r, 1, "depth", v);
-        esc_row(r, 2, "shape", shapes[par[6] < 0 ? 0 : par[6] > 5 ? 5 : par[6]]);
-        int deg = par[7] * 360 / 32767 - 180; p = v; if (deg < 0) { *p++ = '-'; deg = -deg; } p = sq_num(p, (uint32_t)deg, 1); sq_cat(p, " deg");
-        esc_row(r, 3, "phase", v);
-        return;
-    }
-    esc_ms(v, t); esc_row(r, 0, "time", v);
-    esc_pct(v, par[1], 200); esc_row(r, 1, "feedback", v);
-    if (op1_fx_page[pos][2]) { p = sq_num(v, (uint32_t)(reso(wd) * 100 / 63), 1); sq_cat(p, "%"); esc_row(r, 2, "reso", v); }
-    else { hz(v, dl_freq(par[2])); esc_row(r, 2, "filter", v); }
-    if (frozen) esc_row(r, 3, "mix", "freeze"); else { esc_pct(v, par[3], 100); esc_row(r, 3, "mix", v); }
 }
 #pragma GCC pop_options
 const op1_screen_t SCREEN_delayed = { dl_screen_init, dl_screen_update };
