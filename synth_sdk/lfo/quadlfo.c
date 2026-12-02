@@ -188,7 +188,16 @@ static int ql_is_old(const int16_t *w)
 static int ql_is_fox(const int16_t *w) { return ((uint16_t)w[7] >> 8) == FOX_MARK; }   /* dropped: read as an old set */
 int ql_is_pond(const int16_t *w) { return ((uint16_t)w[7] >> 8) == POND_MARK; }
 /* every hook (apply / trigger stubs, range check, read, screen, keys): quad, pond, old and dropped fox words */
-int ql_is_quad(const int16_t *w) { return ql_mark_quad((uint16_t)w[7] >> 8) || ql_is_fox(w) || ql_is_pond(w) || ql_is_esc(w) || ql_is_old(w); }
+int kn_ext_match(const int16_t *w), kn_ext_marker(int hi);           /* Heaven's Gates (hvnsg8s/hl_glue.c) */
+int kn_ext_apply(int which, void *self, const int16_t *w, int pass);
+void kn_ext_trig(int which, void *self, const int16_t *w);
+#ifdef OP1_HOST                                                   /* host tests: no Heaven's Gates */
+__attribute__((weak)) int kn_ext_match(const int16_t *w) { (void)w; return 0; }
+__attribute__((weak)) int kn_ext_marker(int hi) { (void)hi; return 0; }
+__attribute__((weak)) int kn_ext_apply(int which, void *self, const int16_t *w, int pass) { (void)which; (void)self; (void)w; (void)pass; return 0; }
+__attribute__((weak)) void kn_ext_trig(int which, void *self, const int16_t *w) { (void)which; (void)self; (void)w; }
+#endif
+int ql_is_quad(const int16_t *w) { return kn_ext_match(w) || ql_mark_quad((uint16_t)w[7] >> 8) || ql_is_fox(w) || ql_is_pond(w) || ql_is_esc(w) || ql_is_old(w); }
 
 /* patch loading validates the 8 LFO words one by one against the LFO type's ranges (parse_patch_json, CALL
  * 0x01A1DF9C at 0x01A042A2, each word in one temporary, words 0..7 in order, stops at the first failure). A failure
@@ -222,6 +231,7 @@ int lfo_range_ok(int type, int i, const int16_t *v)
     if (k < 8) lr_st[k].v = 0;                                    /* this parse is done */
     if (((uint16_t)*v >> 8) >= QL_MARK && ((uint16_t)*v >> 8) <= POND_MARK) return 1;   /* quad / fox / pond words */
     if (((uint16_t)*v >> 8) == TILT_MARK || ((uint16_t)*v >> 8) == TWIST_MARK) return 1;   /* tilt / twist */
+    if (kn_ext_marker((uint16_t)*v >> 8)) return 1;              /* Heaven's Gates */
     if (ql_mark_quad((uint16_t)*v >> 8)) return 1;                /* quad words with muted LFOs */
     if (was_oldq) return 1;                                       /* old quad words */
     return !was_bad;
@@ -496,6 +506,7 @@ static const ql_lfo *ql_params(const int16_t *w, int pos, int v, ql_lfo *buf)
 
 int ql_apply_synth(void *self, const int16_t *w, int pass)
 {
+    if (kn_ext_match(w)) return kn_ext_apply(0, self, w, pass);
     if (pass != 0 && pass != 1) return 0;                         /* synth knobs 0, envelope 1: nothing else here */
     if (!LFO_ON(0)) return 0;                                     /* LFO off: nothing runs, nothing applied */
     int engine = SYNTH_ENGINE();
@@ -552,11 +563,11 @@ static int ql_drum(const int16_t *w, int pass)
     }
     return applied;
 }
-int ql_apply_drum(void *self, const int16_t *w, int pass) { (void)self; return ql_drum(w, pass); }
+int ql_apply_drum(void *self, const int16_t *w, int pass) { return kn_ext_match(w) ? kn_ext_apply(1, self, w, pass) : ql_drum(w, pass); }
 
 int ql_apply_fx(void *self, const int16_t *w, int pass)
 {
-    (void)self;
+    if (kn_ext_match(w)) return kn_ext_apply(2, self, w, pass);
     if (pass == 3 || pass == 4) return ql_drum(w, pass);         /* drum engine / envelope via this object */
     if (pass != 2 && pass != 5) return 0;                         /* 2 = synth FX, 5 = drum FX */
     int pos = pass == 5;
@@ -607,13 +618,14 @@ static void ql_trigger(int pos, int v, const int16_t *w)
 }
 void ql_trig_synth(void *self, const int16_t *w)
 {
+    if (kn_ext_match(w)) { kn_ext_trig(0, self, w); return; }
     if (!ql_is_quad(w) || ql_is_esc(w)) return;                  /* MIDI LFO: original is a bare RTS (tilt: no note-on restart) */
     int v = -1;
     for (int k = 0; k < 6; k++) if (SYNTH_LFO_OBJ[k] == self) { v = k; break; }
     ql_trigger(0, v, w);
 }
-void ql_trig_drum(void *self, const int16_t *w) { (void)self; if (ql_is_quad(w) && !ql_is_esc(w)) ql_trigger(1, -1, w); }
-void ql_trig_fx(void *self, const int16_t *w) { (void)self; (void)w; }   /* shared restarts happen in the voice trigger */
+void ql_trig_drum(void *self, const int16_t *w) { if (kn_ext_match(w)) { kn_ext_trig(1, self, w); return; } if (ql_is_quad(w) && !ql_is_esc(w)) ql_trigger(1, -1, w); }
+void ql_trig_fx(void *self, const int16_t *w) { if (kn_ext_match(w)) kn_ext_trig(2, self, w); }   /* shared restarts happen in the voice trigger */
 
 /* ---- controls (KeyHandler thread, via dispatcher.c key/knob hooks) ---- */
 static int32_t step_acc[4];

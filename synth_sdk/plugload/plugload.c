@@ -88,6 +88,8 @@ void *read_fx_param_safe(int slot, int pos);
 int16_t op1_page2_live(int fx, int pos, int k, int16_t stored);
 int op1_patch_wait(void), op1_patch_idle(void);
 int  eu_fw_note_on(int pos, int note, int key, int vel);           /* seq/seq_core.c */
+int  op1_tool_add(const op1_tool_t *t);                             /* screens/overlay.c */
+int  op1_harmony_context(int32_t out[4]);                           /* scale/sc_core.c */
 void eu_fw_note_off(int midi);
 extern volatile uint8_t eu_rec_play;
 void dpu_sync_auto(void);                                          /* dispatcher.c */
@@ -166,6 +168,7 @@ static const struct { const char *name; void *addr; } exports[] = {
     { "sq_synth_knobs_live", (void *)sq_synth_knobs_live }, { "sq_fx_knobs_live", (void *)sq_fx_knobs_live },
     /* sequencers (docs/44) */
     { "sq_dot", (void *)sq_dot }, { "sq_join", (void *)sq_join }, { "sq_split", (void *)sq_split },
+    { "op1_tool_add", (void *)op1_tool_add }, { "op1_harmony_context", (void *)op1_harmony_context },   /* screens/overlay.c, scale/sc_core.c */
     { "sq_store_load", (void *)sq_store_load }, { "sq_store_dirty", (void *)sq_store_dirty },
     { "op1_db_last_err", (void *)&op1_db_last_err }, { "eu_fw_note_on", (void *)eu_fw_note_on },
     { "eu_fw_note_off", (void *)eu_fw_note_off }, { "eu_rec_play", (void *)&eu_rec_play },

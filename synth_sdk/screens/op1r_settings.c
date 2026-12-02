@@ -19,7 +19,28 @@ static void db_put(const char *key, int val)
     if (i < 0) { if (ntab == 32) return; i = ntab++; tab[i].k = key; }
     tab[i].v = val;
 }
-void op1r_setting_host_clear(void) { ntab = 0; }
+static struct { const char *k; char v[192]; } stab[48];
+static int nstab;
+static int db_get_str(const char *key, char *out, int size)
+{
+    for (int i = 0; i < nstab; i++) {
+        const char *a = stab[i].k, *b = key; while (*a && *a == *b) a++, b++;
+        if (*a || *b) continue;
+        int n = 0; for (; stab[i].v[n] && n < size - 1; n++) out[n] = stab[i].v[n];
+        out[n] = 0; return n;
+    }
+    if (size > 0) out[0] = 0;
+    return 0;
+}
+static void db_put_str(const char *key, const char *val)
+{
+    int i = 0;
+    for (; i < nstab; i++) { const char *a = stab[i].k, *b = key; while (*a && *a == *b) a++, b++; if (!*a && !*b) break; }
+    if (i == nstab) { if (nstab == 48) return; stab[nstab++].k = key; }
+    int n = 0; for (; val[n] && n < 191; n++) stab[i].v[n] = val[n];
+    stab[i].v[n] = 0;
+}
+void op1r_setting_host_clear(void) { ntab = 0; nstab = 0; }
 #else
 #define DB_HANDLE ((void *(*)(void))0x0196DD44)
 #define DB_GET    ((void (*)(void *, void *, const char *))0x0196FBD0)
@@ -71,7 +92,39 @@ static void db_put(const char *key, int val)
     void *db = DB_HANDLE();
     if (table(db)) op1_db_write(db, q);                     /* (full flash: not saved, no assert) */
 }
+static int db_get_str(const char *key, char *out, int size)    /* the value as text (a number reads as its digits) */
+{
+    char q[128];
+    *put_s(put_s(put_s(q, "SELECT val FROM op1rsettings WHERE key='"), key), "'") = 0;
+    void *db = DB_HANDLE();
+    if (size > 0) out[0] = 0;
+    if (!table(db)) return 0;
+    dstr s = { 0 };
+    DB_GET(&s, db, q);
+    const char *p = s.cap > 15 ? s.u.ptr : s.u.buf;
+    int n = 0;
+    for (; n < (int)s.size && n < size - 1; n++) out[n] = p[n];
+    if (size > 0) out[n] = 0;
+    return n;
+}
+static void db_put_str(const char *key, const char *val)
+{
+    char q[256];
+    char *e = put_s(put_s(put_s(q, "INSERT OR REPLACE INTO op1rsettings VALUES ('"), key), "','");
+    for (int n = 0; val[n]; n++) if (e - q > 240) return; else *e++ = val[n];
+    *put_s(e, "')") = 0;
+    void *db = DB_HANDLE();
+    if (table(db)) op1_db_write(db, q);
+}
 #endif
 /* safe mode (safeboot.c): the defaults, and no table is created or written (a full flash asserts on it) */
 int op1r_setting_get(const char *key, int dflt) { return op1r_safe_boot ? dflt : db_get(key, dflt); }
 void op1r_setting_put(const char *key, int val) { if (!op1r_safe_boot) db_put(key, val); }
+static int str_ok(const char *v)                               /* [A-Za-z0-9 ._,:-]: nothing to quote */
+{
+    for (; *v; v++) if (!((*v >= 'A' && *v <= 'Z') || (*v >= 'a' && *v <= 'z') || (*v >= '0' && *v <= '9') || *v == ' '
+                         || *v == '.' || *v == '_' || *v == ',' || *v == ':' || *v == '-')) return 0;
+    return 1;
+}
+int op1r_setting_get_str(const char *key, char *out, int size) { if (op1r_safe_boot) { if (size > 0) out[0] = 0; return 0; } return db_get_str(key, out, size); }
+void op1r_setting_put_str(const char *key, const char *val) { if (!op1r_safe_boot && str_ok(val)) db_put_str(key, val); }

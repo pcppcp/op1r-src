@@ -510,6 +510,8 @@ typedef struct {
 } op1_tool_t;
 #define OP1_TOOL_MAX 4
 void op1_overlay(const op1_tool_t *t);                /* any thread */
+int  op1_tool_add(const op1_tool_t *t);               /* a seq plugin's key (all keys, first) + main-loop hooks; 0 = added */
+int  op1_harmony_context(int32_t out[4]);             /* Scale mode: root, mask (bit n = semitone n), on, 0; -> on */
 /* instrument bus fade around a sound change (create_synth / FX swap cut the running voices), main loop only:
  * op1_inst_fade(1) starts the fade out and returns 1 until the bus is silent (a few ms: call it again on the next
  * passes), then 0; op1_inst_fade(0) fades back in. */

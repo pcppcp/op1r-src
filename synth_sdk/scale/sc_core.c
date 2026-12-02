@@ -18,6 +18,15 @@ const char *const sc_mode_names[SC_NMODES] = { "SNAP", "WHITE KEYS", "MUTE" };
 const char *const sc_root_names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 
 uint16_t sc_mask(void) { return masks[sc_type < SC_NTYPES ? sc_type : 0]; }
+/* kennel's op1_harmony_context (exported to plugin files, e.g. Sketch+'s INT scale): root, mask (bit n = n semitones
+ * above the root), Scale on, Chord on (0 here); 1 while Scale mode is on */
+int op1_harmony_context(int32_t out[4])
+{
+    if (!out) return 0;
+    const int on = sc_type != SC_OFF;
+    out[0] = sc_root % 12; out[1] = on ? sc_mask() : 0; out[2] = on; out[3] = 0;
+    return on;
+}
 
 int sc_map(int note)                                        /* -1 = silent */
 {

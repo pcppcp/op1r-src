@@ -89,6 +89,9 @@ void ci_metro_render(void)
 #endif
     { extern void fr_capture(void); fr_capture(); }               /* master FX source: instrument part (docs/54) */
     pu_block();                                                   /* punch: marker crossings (audio thread) */
+#ifndef OP1_HOST
+    { extern void kn_ext_tick(void); kn_ext_tick(); }             /* Heaven's Gates: its clock (hvnsg8s/hl_glue.c) */
+#endif
     { extern void pc_block(void); pc_block(); }                   /* pulse clock in: edges on the input (midi/pclk.c) */
     inst_fade_block();                                            /* tools: instrument fade (screens/overlay.c) */
 #ifndef OP1_HOST

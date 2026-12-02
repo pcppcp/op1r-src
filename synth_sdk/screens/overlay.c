@@ -39,6 +39,16 @@ extern volatile int host_mode_cur, host_mode_req;
 extern const op1_tool_t *op1_tools[OP1_TOOL_MAX];               /* plugload/plugload.c */
 extern int op1_tool_count;
 
+int op1_tool_add(const op1_tool_t *t)                           /* a plugin file's own key / service hooks (any thread);
+                                                                 * 0 = added, -1 = full. Exported (plugload.c) */
+{
+    if (op1_tool_count >= OP1_TOOL_MAX) return -1;
+    op1_tools[op1_tool_count] = t;
+    __asm__ volatile ("" ::: "memory");                          /* the pointer before the count */
+    op1_tool_count++;
+    return 0;
+}
+
 int tool_key(int code, int pressed)                             /* KeyHandler thread: 1 = swallowed */
 {
     for (int i = 0; i < op1_tool_count; i++) if (op1_tools[i]->key && op1_tools[i]->key(code, pressed)) return 1;
@@ -107,6 +117,7 @@ void tool_service(void)                                         /* main loop: se
     for (int i = 0; i < op1_tool_count; i++) if (op1_tools[i]->service) op1_tools[i]->service();
 #ifndef OP1_HOST
     { extern void ext_engine_service(void); ext_engine_service(); }   /* extended synth engines (dispatcher.c, op1r 60) */
+    { extern void kn_ext_service(void); kn_ext_service(); }   /* Heaven's Gates: edited patterns stored (hvnsg8s/hl_glue.c) */
 #endif
     if (!ov_obj) return;
     uintptr_t *obj = page_obj();

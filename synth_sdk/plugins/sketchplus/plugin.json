@@ -1,0 +1,11 @@
+{
+  "name": "sketchplus",
+  "author": "lessavyfav (the Sketch+ authors)",
+  "kind": "seq",
+  "symbol": "SEQ_sketchplus",
+  "sources": ["sketchplus.c", "sk_model.c", "sk_op1r.c"],
+  "screen": {
+    "svg": "sketchplus.svg",
+    "symbol": "SCREEN_sketchplus"
+  }
+}

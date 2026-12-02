@@ -336,6 +336,12 @@ extern int  tl_turn(int pos, int knob, int delta, int shift), tl_press(int pos, 
 extern void tl_save(int pos, int slot);
 static uint32_t tilt_scr[32], tilt_vt[10];
 static int tilt_scr_ready;
+extern int  kn_ext_match(const int16_t *w);                       /* Heaven's Gates (hvnsg8s/hl_glue.c) */
+extern const op1_screen_t *kn_ext_screen(void);
+extern int  kn_ext_input(int type, int code, int pressed, int shift, int delta, int mode, int screen);
+extern void kn_ext_turn(int16_t *w, int pos, int knob, int delta, int shift);
+static uint32_t hg_scr[32], hg_vt[10];
+static int hg_scr_ready;
 #define READ_LFO_PARAM ((void *(*)(int, int))0x01A293BC)
 #define MIDI_LFO_SCREEN_ID 0x1C
 static uint32_t ql_scr[32], ql_vt[10], pond_scr[32], pond_vt[10];   /* quad / pond LFO screens (dropped fox words: quad's) */
@@ -455,7 +461,7 @@ int lfo_name_eq(const char *name, const dstring *s)
     if (streq_n(p, name, s->size)) return 1;
     return name[0] == 'm' && name[1] == 'i' && name[2] == 'd' && name[3] == 'i' && !name[4]
         && (streq_n(p, "quad", s->size) || streq_n(p, "fox", s->size) || streq_n(p, "pond", s->size)
-            || streq_n(p, "tilt", s->size) || streq_n(p, "twist", s->size));   /* pond / tilt / twist / dropped fox: same class */
+            || streq_n(p, "tilt", s->size) || streq_n(p, "twist", s->size) || streq_n(p, "hvnsg8s", s->size));   /* pond / tilt / twist / dropped fox: same class */
 }
 
 static const int16_t *lfo_words(int pos, int slot)
@@ -678,6 +684,12 @@ void *screens_ctor_hook(void)
         tilt_vt[3 * 2 + 1] = (uint32_t)SCREEN_tiltlfo.update;
         tilt_vt[4 * 2 + 1] = (uint32_t)SCREEN_tiltlfo.init;
         tilt_scr[3] = (uint32_t)tilt_vt;
+        SCREEN_CTOR(hg_scr, MIDI_LFO_SCREEN_ID, "usbout.svg");    /* Heaven's Gates: an empty SVG, drawn in code */
+        SCREEN_TABLE[MIDI_LFO_SCREEN_ID] = saved;
+        for (int i = 0; i < 10; i++) hg_vt[i] = ITER_SCREEN_VT[i];
+        hg_vt[3 * 2 + 1] = (uint32_t)kn_ext_screen()->update;
+        hg_vt[4 * 2 + 1] = (uint32_t)kn_ext_screen()->init;
+        hg_scr[3] = (uint32_t)hg_vt;
     }
     {                                                            /* resource monitor screen object */
         void *saved = SCREEN_TABLE[CLOCK_SCREEN_ID];
@@ -850,6 +862,13 @@ void lz_guard(uint32_t *o)                    /* Screen::find_node entry (hook.S
         return;
     }
 }
+/* a stock screen's globals that a key handler uses without find_node (so lz_guard never runs): parse that screen
+ * first. PresetBrowser (vtable 0x01911224): its init sets the title texts 0x01DE4FD4 / D8, which the preset key mode
+ * (0x01A50904, T1 / T3 / T4) writes with Text::set; unparsed they are 0 -> misaligned access (op1r 78 report). */
+static void lz_need(uint32_t vt)
+{
+    for (int i = 0; i < 0x44; i++) if (lz_obj[i] && lz_obj[i][3] == vt) { lz_guard(lz_obj[i]); return; }
+}
 volatile uint32_t lz_input;                   /* key presses / knob turns (also guiskip.c gs_tick) (key_event_hook, knob_event_hook) */
 static void lz_frame(void)                    /* Gfx, the start of a frame: what will be shown, else one in the background */
 {
@@ -916,6 +935,10 @@ void screens_load_hook(void *table)
     if (tilt_scr[2]) {
         tilt_scr[0] = (uint32_t)SVG_LOAD((void *)tilt_scr[2]);
         if (tilt_scr[0]) { SCREEN_tiltlfo.init(tilt_scr); tilt_scr_ready = 1; }
+    }
+    if (hg_scr[2]) {
+        hg_scr[0] = (uint32_t)SVG_LOAD((void *)hg_scr[2]);
+        if (hg_scr[0]) { kn_ext_screen()->init(hg_scr); hg_scr_ready = 1; }
     }
     if (sm_scr[2]) {                                             /* resource monitor (slot 0x2A on T1) */
         sm_scr[0] = (uint32_t)SVG_LOAD((void *)sm_scr[2]);
@@ -1178,6 +1201,7 @@ static uint8_t key_down[0x40];
 void key_event_hook(int code, int pressed)
 {
     lz_input++;
+    if (pressed && (code == 0x06 || code == 0x08 || code == 0x09)) lz_need(0x01911224);   /* PresetBrowser texts */
     if (code >= 0 && code < 0x40 && pressed != 0xA5 && !pressed != !key_down[code]) {   /* (0xA5: MX_KEY, not a key) */
         key_down[code] = (uint8_t)(pressed != 0);
         gs_keys_held = (uint8_t)(gs_keys_held + (pressed ? 1 : -1));
@@ -1360,6 +1384,7 @@ void key_event_hook(int code, int pressed)
         sm_on = 0;
         SCREEN_TABLE[CLOCK_SCREEN_ID] = clock_base();
     }
+    if (kn_ext_input(1, code, pressed, *(volatile uint8_t *)0x01DD7F78, 0, *(volatile int *)0x01DE4C40, CURRENT_SCREEN)) return;   /* Heaven's Gates: Shift taps, its pushes / holds (press and release) */
     {                                                            /* sequencer plugin page (docs/44) */
         const op1_seq_t *q = seq_page();
         if (q) {
@@ -1452,6 +1477,7 @@ void midi_cc_hook(void *vec)
  *   restart at step 0. */
 void midi_start_hook(void)
 {
+    { extern void kn_ext_midi_start(void); kn_ext_midi_start(); }   /* Heaven's Gates: SYNC restarts */
     ((void (*)(void))0x01A5E7D0)();                              /* stock: beat counters 0x018C187C / 1880 / 1884 = 0 */
     *(volatile int *)0x018B6070 = 0;                              /* pending ticks from clocks before START */
     /* after > 6 s without clock the OP-1 runs on its internal tempo; FA and the first F8 can land in different ticks,
@@ -1531,6 +1557,13 @@ void knob_event_hook(int knob, int16_t *delta)
     if (knob >= 0 && knob < 4 && quad_lfo_page()) {              /* quad LFO: edit the selected LFO */
         int pos = lfo_page_pos();
         int16_t *w = (int16_t *)lfo_words(pos, lfo_page_slot(pos));
+        if (kn_ext_match(w)) {                                   /* Heaven's Gates: its words, saved as quad's */
+            int16_t before[8];
+            for (int i = 0; i < 8; i++) before[i] = w[i];
+            kn_ext_turn(w, pos, knob, *delta, *(volatile uint8_t *)0x01DD7F78);
+            for (int i = 0; i < 8; i++) if (w[i] != before[i]) { PATCH_SET_LFO(PATCH_OBJ(pos, lfo_page_slot(pos)), w); break; }
+            return;
+        }
         if (ql_is_esc(w)) {                                      /* tilt / twist (lfo/ql_tilt.h): its parameters, saved in the patch JSON */
             if (tl_turn(pos, knob, *delta, *(volatile uint8_t *)0x01DD7F78)) {
                 tl_save(pos, lfo_page_slot(pos)); PATCH_SET_LFO(PATCH_OBJ(pos, lfo_page_slot(pos)), w);
@@ -1711,7 +1744,8 @@ int lfo_screen_select(void)                    /* ScreenId::for_lfo case 4 -> st
     if (ql_scr_ready && midi_lfo_screen) {
         int pos = lfo_page_pos();
         const int16_t *w = lfo_words(pos, lfo_page_slot(pos));
-        SCREEN_TABLE[MIDI_LFO_SCREEN_ID] = ql_is_pond(w) ? (pond_scr_ready ? (void *)pond_scr : midi_lfo_screen)
+        SCREEN_TABLE[MIDI_LFO_SCREEN_ID] = kn_ext_match(w) ? (hg_scr_ready ? (void *)hg_scr : midi_lfo_screen)
+                                         : ql_is_pond(w) ? (pond_scr_ready ? (void *)pond_scr : midi_lfo_screen)
                                          : ql_is_esc(w) ? (tilt_scr_ready ? (void *)tilt_scr : midi_lfo_screen)
                                          : ql_is_quad(w) ? (void *)ql_scr : midi_lfo_screen;   /* case 4 = midi class */
     }
@@ -1721,7 +1755,8 @@ static int quad_lfo_page(void)
 {
     return CURRENT_SCREEN == MIDI_LFO_SCREEN_ID && ((ql_scr_ready && SCREEN_TABLE[MIDI_LFO_SCREEN_ID] == (void *)ql_scr)
                                                   || (pond_scr_ready && SCREEN_TABLE[MIDI_LFO_SCREEN_ID] == (void *)pond_scr)
-                                                  || (tilt_scr_ready && SCREEN_TABLE[MIDI_LFO_SCREEN_ID] == (void *)tilt_scr));
+                                                  || (tilt_scr_ready && SCREEN_TABLE[MIDI_LFO_SCREEN_ID] == (void *)tilt_scr)
+                                                  || (hg_scr_ready && SCREEN_TABLE[MIDI_LFO_SCREEN_ID] == (void *)hg_scr));
 }
 
 /* Lazy plugin pages (docs/79, after kennel's kn_screens.c / docs/svg-lazy.md): engine, FX and sequencer pages are
