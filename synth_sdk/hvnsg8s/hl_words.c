@@ -210,13 +210,25 @@ char *hl_rate_text(char *p, int rate)
 
 /* DEPTH is how far the gate moves the target from shut to open, whatever the polarity (as quad's and the master
  * LFO's): - pulls it down from its setting when shut, + pushes it up when open, +- swings half each way */
+/* x / r as C divides (towards zero), r = hl_range's 24 or 100: GCC calls libgcc for a signed division even by a
+ * constant (about 190 cycles on the Blackfin), but an unsigned one by a constant is a multiply, so the magnitude goes
+ * unsigned and the sign comes back */
+static inline int32_t div_range(int32_t x, int r)
+{
+    uint32_t a = x < 0 ? 0u - (uint32_t)x : (uint32_t)x;
+#ifdef __bfin__
+    __asm__ ("" : "+d"(a));                                      /* else GCC sees x / r again, and calls libgcc */
+#endif
+    const uint32_t q = r == HL_SEMI ? a / HL_SEMI : a / HL_PCT;
+    return x < 0 ? -(int32_t)q : (int32_t)q;
+}
 static int32_t mod_of(int pol, int target, int depth, int offset, int32_t s)
 {
     if (s < 0) s = 0;
     if (s > 32767) s = 32767;
     const int32_t u = pol == HL_NEG ? s - 32767 : pol == HL_POS ? s : s - 16384;
     const int r = hl_range(target);
-    int32_t m = (u * depth) / r + (32767 * offset) / r;
+    int32_t m = div_range(u * depth, r) + div_range(32767 * offset, r);
     return m < -32767 ? -32767 : (m > 32767 ? 32767 : m);
 }
 int32_t hl_mod(const hl_cfg *c, int32_t s) { return mod_of(c->pol, c->target, c->depth, c->offset, s); }

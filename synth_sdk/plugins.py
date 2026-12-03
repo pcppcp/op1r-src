@@ -14,6 +14,8 @@ plugin.json fields (paths relative to the plugin folder):
   page2_defaults (fx, optional) initial page-2 knob positions
   uses_sample    (synth, optional) engine reads the slot's sampler recording (synth_<slot>.raw loaded at boot)
   stereo         (fx, optional) op1_fx_t.render_stereo is set: the master position renders left / right itself
+  kennel_steps   (fx, optional) press values 0x82..0xBF are kennel's OP1_FX_STEPS(n) (n < 64: one step a click),
+                 not op1r's OP1_PRESS_EXTEND; for FX written for Hundekraft's kennel (bitsy, woof)
   coarse         (synth, optional) knob numbers 0..3 turned in 8 steps over the range (both pages), e.g. a selector
   plock          (synth / fx, optional) knob words worth recording as parameter locks on the sequencer pages (docs/87):
                  0..3 page 1, 5..7 page 2, e.g. [0, 1, 3, 5]. Without it: page 1's four. [] = none

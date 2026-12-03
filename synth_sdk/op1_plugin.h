@@ -277,6 +277,8 @@ static inline int op1_semi_cents(int word)
 #ifndef OP1_HOST
 void *op1_fx_fast(int pos, uint32_t *size);
 void *op1_fx_big(int pos, uint32_t *size);
+#else
+static inline void *op1_fx_big(int pos, uint32_t *size) { (void)pos; if (size) *size = 0; return 0; }   /* host: no pool */
 #endif
 static inline int op1_fx_page_steps(unsigned p) { return p >= 0x22 && p <= 0x3F ? (int)p - 0x20 : 0; }
 static inline int op1_fx_steps(unsigned p) { return p >= 0xC0 && p <= 0xFF ? (int)p - 0x80 : 0; }
@@ -345,6 +347,7 @@ static inline int op1_fx_shift_layer(int pos) { (void)pos; return op1_host_shift
  * Screens only (DSP reads its params, knob edits the real words). */
 #ifndef OP1_HOST
 int16_t op1_page2_live(int fx, int pos, int k, int16_t stored);
+int16_t op1_page1_live(int pos, int k, int16_t stored);   /* FX words 0..3 at synth / drum / master FX (op1r 80+) */
 #endif
 /* before changing a slot's live patch JSON from a UI / key thread (needs op1r 54+): waits while R246's background
  * file worker serializes a patch (a save or type job), which our change would corrupt (docs/66). Never from inside a
@@ -362,6 +365,7 @@ static inline const int16_t *op1_knobs_shown(int fx, int pos, const int16_t *w, 
 {
     for (int i = 0; i < 8; i++) buf[i] = w[i];
     for (int k = 0; k < 3; k++) buf[5 + k] = op1_page2_live(fx, pos, k, w[5 + k]);
+    if (fx) for (int k = 0; k < 4; k++) buf[k] = op1_page1_live(pos, k, w[k]);   /* LFO-modulated page 1 too */
     return buf;
 }
 

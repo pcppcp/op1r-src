@@ -5,7 +5,8 @@
  *                   call (1.45 ms: the declick); drum: the drum bus (0xFF800BB4, 64 samples, pass 5)
  *   target PITCH    synth: each voice's phase steps (0xFF801950, pass 0) x 2^(semitones / 12); not on drums
  *   targets INST / DRUM 1-4, ENV A-R, FX 1-4: R246's own modulation calls, as quad's (pass 0 / 3 knobs, 1 / 4
- *                   envelope, 2 / 5 FX), the modulation in knob units (32767 = the knob's whole range)
+ *                   envelope, 2 / 5 FX), the modulation in knob units (32767 = the knob's whole range: R246's calls
+ *                   scale by each knob's own LFO scale, so it goes in rescaled to the range, 0.39: see full_total)
  * Time: the feature tick (every 64-sample block, before the metronome) runs the beat clock as the effect 0.14's
  * clock(): SYNC follows it and starts at step 1 when the tape starts (or on MIDI START). A free rate (hl_words.h) runs
  * in steps a second instead; SYNC then runs on its own, still from step 1 at a tape start. KEY gives every synth voice
@@ -34,6 +35,8 @@
 #define ENV_MOD          ((void (*)(int, int16_t *, void *))0x019F69B0)
 #define FX_RANGE(type, k) ((const int16_t *)(0x01DE5C50 + (type) * 0x30 + (k) * 6))
 #define DRUM_ENV_RANGE(k) ((const int16_t *)(0x01DE56C8 + (k) * 6))
+#define ENG_ROW(e, k)    ((const int16_t *)(0x01DE5890 + (e) * 0x40 + (k) * 8))   /* {min, max, scale, mode} (kn_midi.c) */
+#define ENV_ROW(k)       ((const int16_t *)(0x01DE5710 + (k) * 6))                /* {min, max, scale} (randomiser's rn_fw.c) */
 #define STAGE            ((int16_t *)0xFF801724)                  /* the pass's stage words (engine, envelope or FX) */
 #define SYNTH_SLOT()     (*(volatile int *)0xFF8016D4 & 7)
 #define DRUM_SLOT()      (*(volatile int *)0xFF8016D8 & 7)
@@ -72,7 +75,7 @@ void host_knob_range_synth(int, int16_t *, int, void *);
 void host_knob_range_drum(int, int16_t *, int, void *);
 void host_fx_knob_mod(int16_t *, const int16_t *, int16_t *);
 void host_env_mod(int, int16_t *, void *);
-extern int16_t host_stage[8], host_env[128], host_bus[64], host_range[3];
+extern int16_t host_stage[8], host_env[128], host_bus[64], host_range[3], host_eng_range[4], host_env_range[3];
 extern int32_t host_pitch[128];
 extern void *host_lfo_obj[6];
 extern uint8_t host_lfo_on[2];
@@ -84,6 +87,8 @@ extern uint32_t host_rnd;
 #define ENV_MOD          host_env_mod
 #define FX_RANGE(type, k) ((void)(type), (void)(k), (const int16_t *)host_range)
 #define DRUM_ENV_RANGE(k) ((void)(k), (const int16_t *)host_range)
+#define ENG_ROW(e, k)    ((void)(e), (void)(k), (const int16_t *)host_eng_range)
+#define ENV_ROW(k)       ((void)(k), (const int16_t *)host_env_range)
 #define STAGE            host_stage
 #define SYNTH_ENGINE()   14
 #define DRUM_ENGINE()    3
@@ -141,11 +146,21 @@ typedef struct {
     const hl_steps *ep;                                           /* shapes and widths, built for set ep at ever */
     uint8_t ernd, eok;
     uint16_t ever;
+    uint32_t gen;                                                 /* + 1 at every read of the words (for gm) */
+    struct {                                                      /* gate_at's last answer per destination, this block */
+        uint8_t ok, grate, pass;
+        uint16_t ver;
+        uint32_t calls, gen;
+        const hl_steps *st;
+        int32_t bp, dbp, gn, full, q;
+        int src;
+    } gm[2];
 } hl_cache;
 static hl_cache cache[2];
+static inline hl_cache *cache_of(int pos) { return (pos & 1) ? &cache[1] : &cache[0]; }   /* no 32-bit multiply */
 static const hl_cfg *cfg_of(int pos, const int16_t *w)
 {
-    hl_cache *k = &cache[pos & 1];
+    hl_cache *k = cache_of(pos);
     int same = k->ok;
     for (int i = 0; same && i < 8; i++) same = k->w[i] == w[i];
     if (!same) {
@@ -153,6 +168,7 @@ static const hl_cfg *cfg_of(int pos, const int16_t *w)
         hl_read(&k->c, k->w);
         k->ok = 1;
         k->eok = 0;
+        k->gen++;
         int sd = k->rok;
         for (int i = 0; sd && i < 4; i++) sd = k->rseed[i] == k->c.seed[i];
         if (!sd) { hl_rolls(&k->r, k->c.seed); for (int i = 0; i < 4; i++) k->rseed[i] = k->c.seed[i]; k->rok = 1; }
@@ -164,12 +180,12 @@ static const hl_cfg *cfg_of(int pos, const int16_t *w)
  * gate takes with them: the periods' own shapes and widths over the rolls and knobs */
 static const hl_steps *steps_of(int pos)
 {
-    const hl_cache *k = &cache[pos & 1];
+    const hl_cache *k = cache_of(pos);
     return hl_store_get(hl_place_of(k->c.g.pat));
 }
 static const hg_rolls *rolls_of(int pos, const hl_steps *st, uint8_t *rnd)
 {
-    hl_cache *k = &cache[pos & 1];
+    hl_cache *k = cache_of(pos);
     if (!st) { *rnd = k->c.g.rnd; return &k->r; }
     if (!k->eok || k->ep != st || k->ever != st->ver) {
         hl_steps_rolls(&k->er, &k->ernd, &k->c.g, &k->r, st);
@@ -245,29 +261,51 @@ static void advance(hl_run *r, uint32_t d24)                      /* Q24 a block
 /* the gate for a destination d: its rate (RATE 2 for destination 2, 0.20) turns its run's beats into steps; each
  * destination's cycles are cached apart (they may be in other passes, so other random rotations) */
 /* (CUSTOM, 0.27: also the start step of the segment it is in, and the gate at full depth: a segment's own depth) */
+/* SYNC and MONO give every consumer of a destination the same run, so the tick, the page, the other pages and each
+ * voice asked the same question up to 13 times a block: the last answer is kept, keyed on everything the gate reads
+ * (the run's place, the rate, the words' read, the steps and their version, the hold's advance), for this block */
 static int32_t gate_at(int pos, const hl_cfg *cf, int32_t bp, int *pass_out, int32_t *q_out, const hl_dest *d, int *src_out, int32_t *full_out)
 {
-    hl_cache *k = &cache[pos & 1];
+    hl_cache *const k = cache_of(pos);
     const hl_steps *st = steps_of(pos);
     const int len = hl_pat_len(&cf->g, st), sl = d->idx & 1;
+    const int32_t dbp = dbp_of[sl][pos & 1];
+    const uint16_t ver = st ? st->ver : 0;
+    __typeof__(k->gm[0]) *const m = sl ? &k->gm[1] : &k->gm[0];
+    hg_cycles *const cy = sl ? &k->cyc[1] : &k->cyc[0];
+    if (m->ok && cf == &k->c && m->calls == clk.calls && m->bp == bp && m->grate == d->grate && m->gen == k->gen
+        && m->st == st && m->ver == ver && m->dbp == dbp) {
+        if (src_out) *src_out = m->src;
+        if (full_out) *full_out = m->full;
+        if (pass_out) *pass_out = m->pass;
+        if (q_out) *q_out = m->q;
+        return m->gn;
+    }
     int pass; int32_t q;
     hg_where(bp, d->grate, len, &pass, &q);
     const int rot = hg_rotation(&cf->g, &k->r, pass);
     const uint32_t bits = hl_pat_bits(&cf->g, st);
     if (!k->cok2[sl] || bits != k->cbits[sl] || len != k->clen[sl] || rot != k->crot[sl] || cf->g.swing != k->cswing[sl]) {
-        hg_cycles_build(&k->cyc[sl], bits, len, rot, cf->g.swing);
+        hg_cycles_build(cy, bits, len, rot, cf->g.swing);
         k->cbits[sl] = bits; k->clen[sl] = (uint8_t)len; k->crot[sl] = (int8_t)rot; k->cswing[sl] = cf->g.swing; k->cok2[sl] = 1;
     }
     hg_set g = cf->g;
     g.rate = d->grate;
-    g.hold = hg_hold_steps(g.rate, dbp_of[sl][pos & 1]);          /* SAW / WAS: the top held 5 ms, as the effect */
+    g.hold = hg_hold_steps(g.rate, dbp);                          /* SAW / WAS: the top held 5 ms, as the effect */
     const hg_rolls *ro = rolls_of(pos, st, &g.rnd);
     int32_t gn;
-    const int32_t w = hg_gate(&g, ro, &k->cyc[sl], q, &gn);
-    if (src_out) *src_out = k->cyc[sl].src[hg_cycle_of(&k->cyc[sl], q)];
-    if (full_out) *full_out = g.mode == HG_HOLD ? 32767 : w;
+    const int32_t w = hg_gate(&g, ro, cy, q, &gn);
+    const int src = cy->src[hg_cycle_of(cy, q)];
+    const int32_t full = g.mode == HG_HOLD ? 32767 : w;
+    if (src_out) *src_out = src;
+    if (full_out) *full_out = full;
     if (pass_out) *pass_out = pass;
     if (q_out) *q_out = q;
+    if (cf == &k->c) {
+        m->calls = clk.calls; m->bp = bp; m->grate = d->grate; m->gen = k->gen; m->st = st; m->ver = ver; m->dbp = dbp;
+        m->gn = gn; m->full = full; m->q = q; m->pass = (uint8_t)pass; m->src = src;
+        m->ok = 1;
+    }
     return gn;
 }
 
@@ -393,10 +431,39 @@ static void gain(int16_t *b, int n, int sh, int32_t m, hl_run *u)
     const int32_t g0 = u->g;
     u->g = g1;
     if (g0 >= 32767 && g1 >= 32767) return;
+    const int32_t dg = g1 - g0;                                   /* the ramp added up, not multiplied (exact) */
+    int32_t acc = 0;                                              /* (g1 - g0) x i */
     for (int i = 0; i < n; i++) {
-        const int32_t g = g0 + (((g1 - g0) * i) >> sh);
+        const int16_t g = (int16_t)(g0 + (acc >> sh));           /* 0..32767: a 16 x 16 product, one cycle */
         b[i] = (int16_t)((b[i] * g) >> 15);
+        acc += dg;
     }
+}
+/* the knobs at their whole range (0.39). R246's knob modulation (FX knobs and drum envelopes 0x01A1DE68, engine knobs
+ * 0x01A1DFEC / 0x01A1E57C, the envelope 0x019F69B0) adds mod x the knob's scale / 32768 (the third value of its range
+ * row {min, max, scale}) and clamps to min .. max: a full modulation moves a knob by its scale, not its range. Where the
+ * two differ, 100 % depth missed the top (or got there early): a custom FX's knobs (the filter type's rows) reached
+ * only ~37 % (Tim at 0.38, + square at 100 % on WOOF's MIX). So the modulation (knob units, 32767 = the knob's whole
+ * range) goes in as m x range / scale, in pieces of at most 32767 (each added and clamped: all go one way, so the same
+ * as the whole), at most PIECES of them, and always one (a modulation of 0 is a call too, as before); through R246's
+ * own calls, so their special cases (linked knobs) still hold */
+#define PIECES 16
+static int32_t full_total(int32_t m, const int16_t *row)
+{
+    const int32_t span = (int32_t)row[1] - row[0], sc = row[2] < 0 ? -row[2] : row[2];
+    if (span <= 0 || !sc) return 0;                               /* scale 0: no knob moves it */
+    const int32_t t = m * span / sc, cap = 32767 * PIECES;         /* (|m| <= 32768, span < 65536: fits) */
+    return t > cap ? cap : (t < -cap ? -cap : t);
+}
+#define IN_PIECES(total, mod, call) \
+    { int32_t r_ = (total); do { const int32_t c_ = r_ > 32767 ? 32767 : (r_ < -32767 ? -32767 : r_); \
+        int16_t mod = (int16_t)c_; call; r_ -= c_; } while (r_); }
+static void row_full(int32_t m, const int16_t *row, int16_t *p) { IN_PIECES(full_total(m, row), mod, FX_KNOB_MOD(&mod, row, p)) }
+static void env_full(int k, int32_t m, int16_t *b) { IN_PIECES(full_total(m, ENV_ROW(k)), mod, ENV_MOD(k, &mod, b)) }
+static void eng_full(int drum, int k, int32_t m, int e, int16_t *b)
+{
+    if (drum) { IN_PIECES(full_total(m, ENG_ROW(e, k)), mod, KNOB_RANGE_DRUM(k, &mod, e, b)) }
+    else { IN_PIECES(full_total(m, ENG_ROW(e, k)), mod, KNOB_RANGE_SYNTH(k, &mod, e, b)) }
 }
 static int voice_of(void *self)
 {
@@ -419,11 +486,10 @@ static int synth_dest(const hl_cfg *cf, int v, int pass, int which)
     if (t >= HL_T_FX0) return 0;
     const int env = t >= HL_T_ENV0;
     if (env != (pass == 1)) return 0;
-    int16_t mod = (int16_t)m;
     if (t == HL_T_VOL) gain(ENV_BUF, 128, 7, m, u);
     else if (t == HL_T_PITCH) pitch(PITCH_BUF, 128, m);
-    else if (env) ENV_MOD(t - HL_T_ENV0, &mod, STAGE);
-    else KNOB_RANGE_SYNTH(t - HL_T_ENG0, &mod, SYNTH_ENGINE(), STAGE);
+    else if (env) env_full(t - HL_T_ENV0, m, STAGE);
+    else eng_full(0, t - HL_T_ENG0, m, SYNTH_ENGINE(), STAGE);
     return 1;
 }
 static int hl_apply_synth(void *self, const int16_t *w, int pass)
@@ -441,13 +507,13 @@ static int drum_dest(const hl_cfg *cf, int pass, int which)
     hl_dest d; hl_dest_get(cf, which, &d);
     if (!steps_of(1) && (d.target < HL_T_ENG0 || d.target >= HL_T_FX0)) return 0;   /* VOLUME: the bus, pass 5 */
     hl_run *u = which ? &use_s2[1] : &use_s[1];
-    int16_t mod = (int16_t)mod_now(1, cf, -1, u, &d);
+    const int32_t m = mod_now(1, cf, -1, u, &d);
     const int t = u->t;
     if (t < HL_T_ENG0 || t >= HL_T_FX0) return 0;                 /* (no PITCH on drums) */
     const int env = t >= HL_T_ENV0;
     if (env != (pass == 4)) return 0;
-    if (env) FX_KNOB_MOD(&mod, DRUM_ENV_RANGE(t - HL_T_ENV0), STAGE + (t - HL_T_ENV0));
-    else KNOB_RANGE_DRUM(t - HL_T_ENG0, &mod, DRUM_ENGINE(), STAGE);
+    if (env) row_full(m, DRUM_ENV_RANGE(t - HL_T_ENV0), STAGE + (t - HL_T_ENV0));
+    else eng_full(1, t - HL_T_ENG0, m, DRUM_ENGINE(), STAGE);
     return 1;
 }
 static int drum(const int16_t *w, int pass)
@@ -469,8 +535,7 @@ static int fx_dest(const hl_cfg *cf, int pos, int which)
     if (pos && t == HL_T_VOL) { gain(MIX_BUS, 64, 6, m, u); return 1; }
     if (pos && u->g < 32767) gain(MIX_BUS, 64, 6, 0, u);         /* a segment left VOLUME: the bus back to full */
     if (t < HL_T_FX0 || t >= HL_T_N) return 0;
-    int16_t mod = (int16_t)m;
-    FX_KNOB_MOD(&mod, FX_RANGE(pos ? DRUM_FX_TYPE() : SYNTH_FX_TYPE(), t - HL_T_FX0), STAGE + (t - HL_T_FX0));
+    row_full(m, FX_RANGE(pos ? DRUM_FX_TYPE() : SYNTH_FX_TYPE(), t - HL_T_FX0), STAGE + (t - HL_T_FX0));
     return 1;
 }
 static int hl_apply_fx(void *self, const int16_t *w, int pass)
@@ -529,10 +594,9 @@ static void post_view(void)
     int any = 0;
     for (int k = 0; k < 2; k++) {
         if (view_pass(t[k], pos) != pass) continue;
-        int16_t mod = (int16_t)m[k];
-        if (t[k] >= HL_T_FX0) FX_KNOB_MOD(&mod, FX_RANGE(pos ? DRUM_FX_TYPE() : SYNTH_FX_TYPE(), t[k] - HL_T_FX0), b + (t[k] - HL_T_FX0));
-        else if (pass == 1) ENV_MOD(t[k] - HL_T_ENV0, &mod, b);
-        else KNOB_RANGE_SYNTH(t[k] - HL_T_ENG0, &mod, SYNTH_ENGINE(), b);
+        if (t[k] >= HL_T_FX0) row_full(m[k], FX_RANGE(pos ? DRUM_FX_TYPE() : SYNTH_FX_TYPE(), t[k] - HL_T_FX0), b + (t[k] - HL_T_FX0));
+        else if (pass == 1) env_full(t[k] - HL_T_ENV0, m[k], b);
+        else eng_full(0, t[k] - HL_T_ENG0, m[k], SYNTH_ENGINE(), b);
         any = 1;
     }
     if (!any) return;

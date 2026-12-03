@@ -15,15 +15,15 @@ static const char *const synth_groups[] = { "all", "analog", "digital", "keys", 
 const char *const *const fg_names[FG_KINDS] = { fx_groups, synth_groups };
 const uint8_t fg_ngroups[FG_KINDS] = { sizeof fx_groups / sizeof *fx_groups, sizeof synth_groups / sizeof *synth_groups };
 typedef struct { const char *name; uint8_t g; } fg_def_t;
-static const fg_def_t fx_def[] = {   /* by group, then name */
+static const fg_def_t fx_def[] = {   /* by group, then name; a name may come twice (several groups) */
     { "father", 1 }, { "in a room", 1 }, { "nostromo", 1 }, { "palme", 1 }, { "rackverb", 1 }, { "reverb", 1 },
     { "sister", 1 }, { "snowglobe", 1 }, { "spring", 1 },
-    { "delay", 2 }, { "delayed", 2 }, { "pitch delay", 2 }, { "tape", 2 },
+    { "bitsy", 2 }, { "bubbler", 2 }, { "delay", 2 }, { "delayed", 2 }, { "pitch delay", 2 }, { "tape", 2 },
     { "bubbler", 3 }, { "clouds", 3 }, { "hail", 3 },
     { "juni_chorus", 4 }, { "washer", 4 },
     { "ente", 5 }, { "nitro", 5 }, { "punch", 5 },
     { "grid", 6 }, { "steve", 6 }, { "stutter", 6 },
-    { "cwo", 7 }, { "filter", 7 }, { "phone", 7 },
+    { "cwo", 7 }, { "filter", 7 }, { "phone", 7 }, { "woof", 7 },
 };
 static const fg_def_t synth_def[] = {   /* by group, then name */
     { "blot", 1 }, { "dsynth", 1 }, { "elg", 1 }, { "juni", 1 }, { "moai", 1 }, { "monolit", 1 }, { "pulse", 1 },
@@ -43,7 +43,15 @@ static int str_eq_n(const char *a, int n, const char *b)
     for (int i = 0; i < n; i++) if (a[i] != b[i] || !b[i]) return 0;
     return !b[n];
 }
-int fg_group_of(int kind, const char *name, int n)
+int fg_in_group(int kind, const char *name, int n, int g)   /* an entry may stand in several groups (bubbler) */
+{
+    if (g == 0) return 1;
+    int any = 0;
+    for (int i = 0; i < fg_ndefs[kind]; i++)
+        if (str_eq_n(name, n, fg_defs[kind][i].name)) { if (fg_defs[kind][i].g == g) return 1; any = 1; }
+    return !any && g == fg_ngroups[kind] - 1;      /* no group: other */
+}
+int fg_group_of(int kind, const char *name, int n)   /* its first group */
 {
     for (int i = 0; i < fg_ndefs[kind]; i++) if (str_eq_n(name, n, fg_defs[kind][i].name)) return fg_defs[kind][i].g;
     return fg_ngroups[kind] - 1;
@@ -72,7 +80,7 @@ int fg_count(int kind, const void *src, int g)   /* rows of group g in the list 
 {
     uint8_t *b = vget(src, 0), *e = vget(src, 1);
     int m = 0, len;
-    for (uint8_t *r = b; r < e; r += FG_ROW) { const char *s = row_name(r, &len); m += g == 0 || fg_group_of(kind, s, len) == g; }
+    for (uint8_t *r = b; r < e; r += FG_ROW) { const char *s = row_name(r, &len); m += fg_in_group(kind, s, len, g); }
     return m;
 }
 /* the list to show for group g: src itself (all) or our vector of its members; 0 = none (empty / too many) */
@@ -85,7 +93,7 @@ void *fg_list(int kind, const void *src, int g)
     int m = 0, len;
     for (uint8_t *r = b; r < e; r += FG_ROW) {
         const char *s = row_name(r, &len);
-        if (fg_group_of(kind, s, len) != g) continue;
+        if (!fg_in_group(kind, s, len, g)) continue;
         if (m == FG_MAX_ROWS) return 0;
         for (int j = 0; j < FG_ROW; j++) d[m * FG_ROW + j] = r[j];
         m++;
@@ -142,6 +150,45 @@ int fg_knob(int knob, int delta)               /* knob_event_hook: white in the 
     BROWSER_LIST = l;
     fg_cur = g;
     SELECT_START(id, BROWSER_FLAG);              /* knobs + rows from the new list; not in it: row 0 */
+    return 1;
+}
+
+/* blue in a type list (instrument, FX, LFO, drum: any PresetBrowser list, mode 8): one row per click, the row loads at
+ * once as in stock (stock: the row knob 0x01DE5128 turns raw / scale rows a click, scale 4 = four clicks a row,
+ * PresetBrowserController 0x01A1766C). The turn does what the stock turn does for a row change: the row knob, the
+ * child (preset) knob reset to the row's presets, the opener's callback vt+0x4C with the selected id (loads it), the
+ * browser redrawn (0x01A15640). The push leaves the list (dispatcher.c presses the T key that opened it). */
+#define ROW_KNOB       ((int32_t *)0x01DE5128)          /* CtlKnob: +0xC scale, +0x10 raw, +0x14 / +0x18 min / max */
+#define CHILD_KNOB     ((int32_t *)0x01DE5148)
+#define KNOB_SET       ((void (*)(int32_t *, int))0x019696E8)
+#define KNOB_MAX       ((void (*)(int32_t *, int))0x019696A0)
+#define PB_SCREEN      ((void *(*)(void))0x01A15D00)
+#define PB_SHOW        ((void (*)(void *, int, int))0x01A15640)
+#define BROWSER_CB     (*(uint8_t *volatile *)0x01DE5124)
+int fg_list_open(void) { if (CUR_MODE_ID != 8) return 0; grouped_list_open(); return BROWSER_LIST && BROWSER_CB; }
+int fg_blue_turn(int knob, int delta)          /* knob_event_hook; 1 = consumed */
+{
+    static int32_t acc;
+    if (knob != 0 || !fg_list_open() || ROW_KNOB[6] <= 1) return 0;   /* (one row: stock, blue moves the presets) */
+    if ((acc > 0 && delta < 0) || (acc < 0 && delta > 0)) acc = 0;
+    acc += delta;
+    int st = acc / 1024;                         /* a row per hardware click (the emulator sends 2048 a detent) */
+    acc -= st * 1024;
+    if (!st) return 1;
+    const int32_t sc = ROW_KNOB[3] > 0 ? ROW_KNOB[3] : 1;
+    const int lo = ROW_KNOB[5] / sc, hi = ROW_KNOB[6] / sc, cur = ROW_KNOB[4] / sc;
+    int row = cur + st;
+    row = row < lo ? lo : row > hi ? hi : row;
+    if (row == cur) return 1;
+    const uint8_t *r = *(uint8_t *const *)((uint8_t *)BROWSER_LIST + 4) + row * 0x30;   /* the row: its presets at +0x24 */
+    int kids = (*(const int32_t *)(r + 0x28) - *(const int32_t *)(r + 0x24)) >> 5;
+    KNOB_MAX(CHILD_KNOB, kids ? kids - 1 : 0);
+    KNOB_SET(CHILD_KNOB, 0);
+    KNOB_SET(ROW_KNOB, row);
+    uint8_t *cb = BROWSER_CB;
+    const uint8_t *vt = *(uint8_t *const *)(cb + 4);
+    ((void (*)(void *, int))*(const uint32_t *)(vt + 0x4C))(cb + *(const int16_t *)(vt + 0x48), SELECTED_ID());
+    PB_SHOW(PB_SCREEN(), row, 0);
     return 1;
 }
 

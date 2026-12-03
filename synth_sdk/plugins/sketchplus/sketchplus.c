@@ -25,7 +25,7 @@
  * Copyright (C) 2026 the Sketch+ authors. GPL-3.0-or-later with the OP-1 firmware permission (see LICENSE and NOTICE). */
 #include "sk_kennel.h"                                  /* op1r: the kennel names it uses (sk_op1r.c) */
 #include "../../op1_synth.h"
-#include "sk_seq_text.h"                                /* op1r: kennel 3.3.2's seq/seq_text.h (pixel-snapped lines) */
+#include "../../compat/kn_screen.h"                    /* op1r: kennel's seq/seq_text.h + helpers */
 #include "sk_model.h"
 
 #ifdef OP1_HOST

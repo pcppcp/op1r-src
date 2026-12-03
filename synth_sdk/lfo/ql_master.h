@@ -85,6 +85,7 @@ const int16_t *ml_params(const int16_t *params)
             const int16_t *rg = FX_RANGE(type, k);
             if (rg[1] <= rg[0]) continue;                    /* range row not filled */
             FX_KNOB_MOD(&mod, rg, &ml_copy[k]);
+            ql_p1_set(2, k, ml_copy[k]);
         }
         any = 1;
     }

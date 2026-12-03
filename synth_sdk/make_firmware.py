@@ -411,6 +411,7 @@ def gen_table(engs, fxs):
     pl = lambda e: str(0x100 | sum(1 << w for w in e['plock'])) if 'plock' in e else '0'   # docs/87: declared | words
     lines.append('const uint16_t op1_builtin_engine_plock[] = { 0' + ptr(eo, pl) + ' };')
     lines.append('const uint16_t op1_builtin_fx_plock[] = { 0' + ptr(fo, pl) + ' };')
+    lines.append('const uint8_t op1_builtin_fx_ksteps[] = { 0' + ptr(fo, lambda f: '1' if f.get('kennel_steps') else '0') + ' };')
     open(os.path.join(HERE, 'build', 'engines_table.c'), 'w').write('\n'.join(lines) + '\n')
     write_l1_runtime_table()
 

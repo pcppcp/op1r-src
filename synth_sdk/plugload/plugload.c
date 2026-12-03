@@ -25,6 +25,7 @@ const op1_screen_t *op1_engine_screens[OP1_SLOTS];
 const char         *op1_engine_svgs[OP1_SLOTS];
 const op1_fx_t     *op1_fxs[OP1_SLOTS];
 uint8_t            op1_fx_stereo[OP1_SLOTS];
+uint8_t            op1_fx_ksteps[OP1_SLOTS];       /* press 0x82..0xBF = stepped knob (kennel FX), else EXTEND */
 const op1_engine_ext_t *op1_engine_exts[OP1_SLOTS];   /* extended engines (file flag OP1P_F_EXT), else 0 */
 uint16_t           op1_engine_plock[OP1_SLOTS], op1_fx_plock[OP1_SLOTS];   /* docs/87: 0x100 declared | word mask */
 uint8_t            op1_engine_coarse[OP1_SLOTS];   /* synth: knobs (bit k) turned in 8 steps (file flag) */   /* the FX has render_stereo (file flag OP1P_F_STEREO, or built in) */
@@ -60,6 +61,7 @@ extern const char *const         op1_builtin_fx_names[];
 extern const op1_screen_t *const op1_builtin_fx_screens[];
 extern const char *const         op1_builtin_fx_svgs[];
 extern const uint16_t            op1_builtin_engine_plock[], op1_builtin_fx_plock[];
+extern const uint8_t             op1_builtin_fx_ksteps[];
 static void tables_init(void)
 {
     int ne = op1_builtin_engine_count, nf = op1_builtin_fx_count;
@@ -78,6 +80,7 @@ static void tables_init(void)
         op1_fx_svgs[i] = op1_builtin_fx_svgs[i];
         op1_fx_names[i] = op1_builtin_fx_names[i];
         op1_fx_plock[i] = op1_builtin_fx_plock[i];
+        op1_fx_ksteps[i] = op1_builtin_fx_ksteps[i];
     }
     op1_engine_count = ne; op1_fx_count = nf;
 }
@@ -158,7 +161,7 @@ static const struct { const char *name; void *addr; } exports[] = {
     { "op1_input_gain_db", (void *)op1_input_gain_db }, { "op1_fx_page", (void *)op1_fx_page }, { "op1_fx_wrap", (void *)op1_fx_wrap },
     { "read_fx_param_safe", (void *)read_fx_param_safe },
     { "op1_sc_source", (void *)op1_sc_source },
-    { "op1_page2_live", (void *)op1_page2_live },
+    { "op1_page2_live", (void *)op1_page2_live }, { "op1_page1_live", (void *)op1_page1_live },
     { "op1_patch_wait", (void *)op1_patch_wait }, { "op1_patch_idle", (void *)op1_patch_idle },
     { "op1_sine_q", (void *)&op1_sine_q },
     { "op1_l1_claim", (void *)op1_l1_claim }, { "op1_l1_claim_state", (void *)op1_l1_claim_state },
@@ -562,6 +565,7 @@ static int load_file(void *db, const char *file, int *fast)
             }
         } else {
             op1_fxs[n] = (const op1_fx_t *)(mem + v.hdr->entry_off);
+            op1_fx_ksteps[n] = (v.hdr->flags & OP1P_F_KSTEPS) != 0;
             op1_fx_stereo[n] = (v.hdr->flags & OP1P_F_STEREO) != 0;     /* older files: the struct ends at press */
             op1_fx_plock[n] = (uint16_t)(v.hdr->flags & OP1P_F_PLOCK ? 0x100 | OP1P_PLOCK(v.hdr->flags) : 0);
             reg_name(op1_fx_names, n, &op1_fx_count, name);

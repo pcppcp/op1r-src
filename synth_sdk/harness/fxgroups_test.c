@@ -25,6 +25,7 @@ int main(void)
     vec[1] = store; vec[2] = store + n * FG_ROW;
     uint8_t before[sizeof store]; memcpy(before, store, sizeof store);
     assert(fg_group_of(FG_FX, "in a room", 9) == 1 && fg_group_of(FG_FX, "tape", 4) == 2 && fg_group_of(FG_FX, "tap", 3) == 8 && fg_group_of(FG_SYNTH, "sampler+", 8) == 6 && fg_group_of(FG_SYNTH, "x", 1) == 8);
+    assert(fg_in_group(FG_FX, "bubbler", 7, 2) && fg_in_group(FG_FX, "bubbler", 7, 3) && !fg_in_group(FG_FX, "bubbler", 7, 8) && fg_in_group(FG_FX, "tap", 3, 8) && !fg_in_group(FG_FX, "tape", 4, 3));
     assert(fg_list(FG_FX, vec, 0) == (void *)vec);
     void *r = fg_list(FG_FX, vec, 1);
     assert(r && lrows(r) == 2 && lid(r, 0) == 104 && lid(r, 1) == 105);

@@ -12,6 +12,18 @@ const char *const sk_note_name[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G"
 static const uint8_t speed_16th[SK_SPEEDS] = { 4, 8, 16, 32, 64, 128, 0 };   /* loop = bars x bar x 16 / this; 0: 256 */
 static const uint8_t div_per_bar[SK_DIVS] = { 4, 8, 12, 16, 24, 32 };
 static const uint8_t bars_n[SK_BARS] = { 1, 2, 4 };
+/* x / c for a constant c, truncated as C's x / c. GCC calls libgcc for a signed division even by a constant (a 32-step
+ * loop, about 190 cycles on the Blackfin); an unsigned one by a constant is a multiply. So the magnitude goes unsigned
+ * (hidden from GCC, which would turn it back into x / c) and the sign comes back */
+static inline __attribute__((always_inline)) int divc(int x, unsigned c)
+{
+    unsigned a = x < 0 ? 0u - (unsigned)x : (unsigned)x;
+#ifdef __bfin__
+    __asm__ ("" : "+d"(a));
+#endif
+    const int q = (int)(a / c);
+    return x < 0 ? -q : q;
+}
 static const uint16_t scale_mask[SK_SCALES] = {   /* bit n: n semitones above the root (INT: when nothing to follow) */
     0x0FFF, 0x0AB5, 0x05AD, 0x06AD, 0x06B5, 0x09AD, 0x0295, 0x04A9, 0x04E9, 0x0555, 0x0FFF };
 /* INT (0.34): the OP-1's key, one aligned word (written by the player, read anywhere): bit 16 valid, 15..4 mask, 3..0 root */
@@ -19,7 +31,8 @@ static volatile uint32_t harmony;
 void sk_set_harmony(int valid, int root, int mask)
 {
     mask &= 0xFFF;
-    harmony = valid && mask ? 0x10000u | (uint32_t)mask << 4 | (uint32_t)(((root % 12) + 12) % 12) : 0;
+    const int r = root - 12 * divc(root, 12);                   /* root % 12 (every tick: no libgcc) */
+    harmony = valid && mask ? 0x10000u | (uint32_t)mask << 4 | ((uint32_t)(r + 12) % 12u) : 0;
 }
 int sk_follows(const sk_draw *d) { return d->scale == SK_SCALE_INT && (harmony & 0x10000u); }
 static uint16_t mask_of(const sk_draw *d)
@@ -255,9 +268,10 @@ int sk_len(const sk_draw *d)
 int sk_rows(const sk_draw *d, uint8_t *semis)
 {
     int span = 12 * d->oct, n = 0;
+    const uint16_t m = mask_of(d);                              /* once, not every row */
     for (int o = 0; o <= d->oct; o++)
         for (int k = 0; k < 12; k++)
-            if ((mask_of(d) >> k) & 1) {
+            if ((m >> k) & 1) {
                 int t = o * 12 + k;
                 if (t <= span) semis[n++] = (uint8_t)t;
             }
@@ -378,21 +392,40 @@ int sk_time(const sk_draw *d, const sk_tracks *t, int k, int x)
     if (r < 0 && s < 0) return -1;
     if (r < 0) return d->amt_t > 50 ? s : -1;
     if (s < 0) return d->amt_t > 50 ? -1 : r;
-    return r + (s - r) * d->amt_t / 100;
+    return r + divc((s - r) * d->amt_t, 100);
 }
-static int snap_semi(const sk_draw *d, int y)          /* nearest scale row to height y, semitones above the root */
+/* the QUANTIZE settings a pitch needs, worked out once (the player: once a tick, not for each line) */
+typedef struct { uint8_t rows[64], deg[12]; int nrows, ndeg, span, base; } sk_qz;
+static void qz_of(const sk_draw *d, sk_qz *z);
+static int snap_in(const sk_qz *z, int y)                /* nearest scale row to height y, semitones above the root */
 {
-    uint8_t rows[64]; int n = sk_rows(d, rows), span = 12 * d->oct;
-    int q = y * span * 256 / SK_YMAX, best = rows[0];
-    for (int i = 1; i < n; i++) if (absi(q - rows[i] * 256) < absi(q - best * 256)) best = rows[i];
+    int q = divc(y * z->span * 256, SK_YMAX), best = z->rows[0];
+    for (int i = 1; i < z->nrows; i++) if (absi(q - z->rows[i] * 256) < absi(q - best * 256)) best = z->rows[i];
     return best;
+}
+static int snap_semi(const sk_draw *d, int y)            /* (the screen's: only the rows) */
+{ sk_qz z; z.nrows = sk_rows(d, z.rows); z.span = 12 * d->oct; return snap_in(&z, y); }
+static int show_in(const sk_draw *d, const sk_tracks *t, const sk_qz *z, int k, int x)   /* sk_show, the rows given */
+{
+    int y = sk_time(d, t, k, x);
+    if (y < 0 || !d->amt_p) return y;
+    const int sy = snap_in(z, y) * SK_YMAX;              /* >= 0: an unsigned division, by a constant for OCT 1..4 */
+    int ys;
+    switch (z->span) {
+    case 12: ys = (int)((unsigned)sy / 12u); break;
+    case 24: ys = (int)((unsigned)sy / 24u); break;
+    case 36: ys = (int)((unsigned)sy / 36u); break;
+    case 48: ys = (int)((unsigned)sy / 48u); break;
+    default: ys = sy / z->span; break;
+    }
+    return y + divc((ys - y) * d->amt_p, 100);
 }
 int sk_show(const sk_draw *d, const sk_tracks *t, int k, int x)
 {
     int y = sk_time(d, t, k, x);
     if (y < 0 || !d->amt_p) return y;
     int ys = snap_semi(d, y) * SK_YMAX / (12 * d->oct);
-    return y + (ys - y) * d->amt_p / 100;
+    return y + divc((ys - y) * d->amt_p, 100);
 }
 /* the scale's degrees (semitones above the root), and a pitch moved by n scale steps (stays in the scale) */
 static int degrees(const sk_draw *d, uint8_t *deg)
@@ -403,22 +436,31 @@ static int degrees(const sk_draw *d, uint8_t *deg)
     return n;
 }
 static int floordiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
-static int transpose_deg(const sk_draw *d, int semi, int steps)
+static int floordiv12(int a) { return a >= 0 ? divc(a, 12) : -divc(-a + 11, 12); }   /* floordiv(a, 12) */
+static void qz_of(const sk_draw *d, sk_qz *z)
+{
+    z->nrows = sk_rows(d, z->rows); z->span = 12 * d->oct;
+    z->ndeg = degrees(d, z->deg);
+    z->base = sk_root_base(d);
+}
+static int transpose_in(const sk_qz *z, int semi, int steps)
 {
     if (!steps) return semi;
-    uint8_t deg[12]; int n = degrees(d, deg), o = floordiv(semi, 12), r = semi - 12 * o, j = 0;
-    for (int i = 0; i < n; i++) if (deg[i] <= r) j = i;
+    const int n = z->ndeg, o = floordiv12(semi), r = semi - 12 * o;
+    int j = 0;
+    for (int i = 0; i < n; i++) if (z->deg[i] <= r) j = i;
     int idx = o * n + j + steps, o2 = floordiv(idx, n);
-    return 12 * o2 + deg[idx - o2 * n];
+    return 12 * o2 + z->deg[idx - o2 * n];
 }
-int sk_pitch_q8(const sk_draw *d, const sk_tracks *t, int k, int x)
+static int pitch_in(const sk_draw *d, const sk_tracks *t, const sk_qz *z, int k, int x)
 {
     int y = sk_time(d, t, k, x);
     if (y < 0) return -1;
-    int free_q = (y * SK_FREE_SPAN * 256 / SK_YMAX) + d->tr_semi * 256;
-    int quant_q = (sk_root_base(d) + transpose_deg(d, snap_semi(d, y), d->tr_deg)) * 256;
-    return free_q + (quant_q - free_q) * d->amt_p / 100;
+    int free_q = divc(y * SK_FREE_SPAN * 256, SK_YMAX) + d->tr_semi * 256;
+    int quant_q = (z->base + transpose_in(z, snap_in(z, y), d->tr_deg)) * 256;
+    return free_q + divc((quant_q - free_q) * d->amt_p, 100);
 }
+int sk_pitch_q8(const sk_draw *d, const sk_tracks *t, int k, int x) { sk_qz z; qz_of(d, &z); return pitch_in(d, t, &z, k, x); }
 int sk_pitch(const sk_draw *d, const sk_tracks *t, int k, int x)
 {
     int q = sk_pitch_q8(d, t, k, x);
@@ -437,13 +479,15 @@ int sk_glide_q8(const sk_draw *d, int per)
  * only once TIME is above 2 % and the glide is long enough to see - as the prototype */
 int sk_shown(const sk_draw *d, const sk_tracks *t, int k, uint8_t *out)
 {
-    for (int x = 0; x < SK_COLS; x++) { int y = sk_show(d, t, k, x); out[x] = y < 0 ? 255 : (uint8_t)y; }
+    sk_qz z;                                             /* the rows once, not for each of up to 768 columns */
+    z.nrows = sk_rows(d, z.rows); z.span = 12 * d->oct;
+    for (int x = 0; x < SK_COLS; x++) { int y = show_in(d, t, &z, k, x); out[x] = y < 0 ? 255 : (uint8_t)y; }
     int a = sk_glide_q8(d, 1);
     if (d->amt_t < 2 || a > 200) return 0;
     int32_t v = -1;
     for (int pass = 0; pass < 2; pass++)
         for (int x = 0; x < SK_COLS; x++) {
-            int y = sk_show(d, t, k, x);
+            int y = show_in(d, t, &z, k, x);
             if (y < 0) { v = -1; if (pass) out[x] = 255; continue; }
             v = v < 0 ? y * 256 : v + ((y * 256 - v) * a >> 8);
             if (pass) out[x] = (uint8_t)((v + 128) >> 8);
@@ -992,8 +1036,10 @@ void sk_tick(sk_state *s, int mode)
     int want[SK_MAX_TRACKS], hi = -1, lo = -1;
     for (int k = 0; k < SK_MAX_TRACKS; k++) want[k] = -1;
     int q8[SK_MAX_TRACKS], ga = sk_glide_q8(d, 0);
+    sk_qz z;
+    qz_of(d, &z);                                        /* the scale's rows and degrees once a tick, not per line */
     for (int k = 0; k < t->n; k++) {
-        q8[k] = sk_pitch_q8(d, t, k, x);
+        q8[k] = pitch_in(d, t, &z, k, x);
         int p = q8[k] < 0 ? -1 : (q8[k] + 128) >> 8;
         if (p < 0) { s->muted &= (uint16_t)~(1u << k); continue; }
         if (s->muted & (1u << k)) continue;

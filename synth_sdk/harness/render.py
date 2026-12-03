@@ -248,7 +248,7 @@ def build(engine):
     kind = f'-DFX={e["symbol"]}' if fx else f'-DENGINE={e["symbol"]}' 
     exe = os.path.join(HERE, 'build', engine)
     os.makedirs(os.path.dirname(exe), exist_ok=True)
-    subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Wno-unused-parameter', '-fsanitize=address,undefined',
+    subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-incompatible-pointer-types', '-fsanitize=address,undefined',
                     '-DOP1_HOST', kind, f'-DSCREEN={e["screen"]["symbol"]}',
                     '-I', SDK, os.path.join(HERE, 'screen_harness.c'), *(os.path.join(SDK, x) for x in [e['source']] + e['extra_sources']),
                     '-lm', '-o', exe], check=True)

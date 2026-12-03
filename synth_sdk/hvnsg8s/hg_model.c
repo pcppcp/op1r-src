@@ -7,7 +7,9 @@ typedef char hg_npat_check[HG_NPAT == HG_NPAT_TAB ? 1 : -1];   /* the tables and
 const char *const hg_shape_name[HG_SHAPE_N] = { "squ", "sin", "tri", "saw", "was" };
 const char *const hg_rate_name[HG_NRATES] = { "1/2", "1/4", "1/8", "1/8t", "1/16", "1/16t", "1/32", "1/1", "2/1" };
 static const uint8_t rate_mul[HG_NRATES] = { 1, 1, 2, 3, 4, 6, 8, 1, 1 };   /* steps per beat = mul / div */
-static const uint8_t rate_div[HG_NRATES] = { 2, 1, 1, 1, 1, 1, 1, 4, 8 };
+/* the divisors 2, 1, 1, 1, 1, 1, 1, 4, 8, as shifts (powers of two; the values divided are never negative): a libgcc
+ * division is a 32-step loop, about 190 cycles on the Blackfin, and these ran several times a block */
+static const uint8_t rate_sh[HG_NRATES] = { 1, 0, 0, 0, 0, 0, 0, 2, 3 };
 
 const char *hg_pat_name(int i) { return hg_pat_name_tab[(unsigned)i % HG_NPAT]; }
 #ifdef OP1_HOST
@@ -171,13 +173,13 @@ int32_t hg_hold_steps(int rate, int32_t dbp)
 {
     const unsigned k = (unsigned)rate % HG_NRATES;
     if (dbp <= 0) return 0;
-    return (HG_HOLD_SAMPLES * dbp / 64) * rate_mul[k] / rate_div[k];   /* 220 x 1000 / 64 x 8: fits */
+    return ((HG_HOLD_SAMPLES * dbp) >> 6) * rate_mul[k] >> rate_sh[k];   /* 220 x 1000 / 64 x 8: fits (dbp > 0) */
 }
 
 void hg_where(int32_t beats, int rate, int len, int *pass, int32_t *q)
 {
     const unsigned k = (unsigned)rate % HG_NRATES;
-    const uint32_t steps = (uint32_t)beats * rate_mul[k] / rate_div[k];   /* < 6144 x 65536 x 8 = 2^31.6: unsigned */
+    const uint32_t steps = (uint32_t)beats * rate_mul[k] >> rate_sh[k];   /* < 6144 x 65536 x 8 = 2^31.6: unsigned */
     const int sh = len == HG_MAXSTEPS ? 21 : 20;
     *pass = (int)((steps >> sh) & (HG_PASSES - 1));
     *q = steps & ((1 << sh) - 1);

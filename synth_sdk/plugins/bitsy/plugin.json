@@ -1,0 +1,30 @@
+{
+  "name": "bitsy",
+  "kind": "fx",
+  "symbol": "FX_bitsy",
+  "sources": [
+    "bitsy.c",
+    "bs_dsp.c",
+    "bs_screen.c"
+  ],
+  "defaults": [
+    1024,
+    1024,
+    1024,
+    1024
+  ],
+  "page2_defaults": [
+    11944,
+    28443,
+    25998
+  ],
+  "screen": {
+    "svg": "bitsy.svg",
+    "symbol": "SCREEN_bitsy"
+  },
+  "loadable": true,
+  "claims": [],
+  "author": "the Bitsy authors",
+  "version": "0.7",
+  "kennel_steps": true
+}

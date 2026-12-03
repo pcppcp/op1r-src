@@ -1,0 +1,31 @@
+{
+  "name": "woof",
+  "kind": "fx",
+  "symbol": "FX_woof",
+  "stereo": true,
+  "sources": [
+    "woof.c",
+    "wf_dsp.c",
+    "wf_screen.c"
+  ],
+  "defaults": [
+    2341,
+    16384,
+    16384,
+    32767
+  ],
+  "page2_defaults": [
+    1365,
+    31402,
+    6144
+  ],
+  "screen": {
+    "svg": "woof.svg",
+    "symbol": "SCREEN_woof"
+  },
+  "loadable": true,
+  "claims": [],
+  "author": "the WOOF authors",
+  "version": "0.15",
+  "kennel_steps": true
+}

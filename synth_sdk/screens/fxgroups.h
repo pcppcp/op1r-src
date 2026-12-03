@@ -12,6 +12,7 @@ extern const uint8_t fg_ngroups[FG_KINDS];
 extern int fg_cur, fg_kind;
 extern void *volatile fg_drawn;
 int  fg_group_of(int kind, const char *name, int n);
+int  fg_in_group(int kind, const char *name, int n, int g);
 int  fg_count(int kind, const void *src, int g);
 void *fg_list(int kind, const void *src, int g);
 int  fg_next(int kind, const void *src, int g, int dir);

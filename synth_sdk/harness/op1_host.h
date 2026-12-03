@@ -73,3 +73,6 @@ static inline void op1_fx_knobs_live(int16_t out[4])
 #ifndef op1_page2_live
 #define op1_page2_live(fx, pos, k, stored) ((void)(fx), (void)(pos), (void)(k), (stored))   /* host: no LFO */
 #endif
+#ifndef op1_page1_live
+#define op1_page1_live(pos, k, stored) ((void)(pos), (void)(k), (stored))   /* host: no LFO */
+#endif

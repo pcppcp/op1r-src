@@ -5,17 +5,6 @@
 #define SK_KENNEL_H
 #include "../../op1_plugin.h"
 #define OP1_FEATURE_API 1
-#ifndef OP1_HOST                                        /* the panel's scale (kennel's op1_plugin.h, 0x01DE5E74) */
-static inline int32_t op1_dev_scale(void) { int32_t s = *(const volatile int32_t *)0x01DE5E74; return s == 0x4B3 || s == 0x400 ? s : 0x500; }
-#else
-static inline int32_t op1_dev_scale(void) { return 0x500; }
-#endif
-static inline int32_t op1_dev_xoff(void) { return (-320 * op1_dev_scale()) & 1023; }
-#define OP1_HAS_DEV_SCALE 1
-#ifndef OP1_HOST
-#define op1_text_ctor_a(obj, x_q10, y, size, rgba, align)   /* align: 0 left, 1 centre, 2 right of x (kennel's op1_synth.h) */ \
-    (((void *(*)(void *, int32_t, int32_t, int32_t, const uint8_t *, int32_t))0x01A61904)((obj), (x_q10), (y), (size), (rgba), (align)))
-#endif
 enum { OP1_IN_KEY = 1, OP1_IN_KNOB = 2 };
 typedef struct { uint8_t type, code, pressed, shift; int16_t delta, mode; int32_t screen; } op1_input;
 enum { OP1_EV_SERVICE = 1, OP1_EV_TRANSPORT, OP1_EV_SLOT, OP1_EV_DISK, OP1_EV_NOTES_RESET };

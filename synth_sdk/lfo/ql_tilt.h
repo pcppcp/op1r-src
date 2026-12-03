@@ -175,10 +175,10 @@ static int tl_apply(int pos, int pass)
         int16_t mod = (int16_t)tl_clamp(s->sum[g][j], -32768, 32767);
         if (pass == 0) KNOB_RANGE_SYNTH(j, &mod, SYNTH_ENGINE(), STAGE_PARAMS);
         else if (pass == 1) ENV_MOD(j, &mod, STAGE_PARAMS);
-        else if (pass == 2) FX_KNOB_MOD(&mod, FX_RANGE(SYNTH_FX_TYPE(), j), FX_PARAM(j));
+        else if (pass == 2) { FX_KNOB_MOD(&mod, FX_RANGE(SYNTH_FX_TYPE(), j), FX_PARAM(j)); ql_p1_note(0, j); }
         else if (pass == 3) KNOB_RANGE_DRUM(j, &mod, DRUM_ENGINE(), STAGE_PARAMS);
         else if (pass == 4) FX_KNOB_MOD(&mod, DRUM_ENV_RANGE(j), FX_PARAM(j));
-        else FX_KNOB_MOD(&mod, FX_RANGE(DRUM_FX_TYPE(), j), FX_PARAM(j));
+        else { FX_KNOB_MOD(&mod, FX_RANGE(DRUM_FX_TYPE(), j), FX_PARAM(j)); ql_p1_note(1, j); }
         applied = 1;
     }
     return applied;

@@ -168,6 +168,12 @@ static void ql_p2_mod(int16_t *w, int16_t mod, int engine)
 static volatile int16_t ql_p2_shown[4][3];                    /* + 3: master FX */
 static volatile uint32_t ql_p2_at[4][3];
 static volatile uint8_t ql_p2_ok[4][3];                        /* set when applied, cleared when stale (CYCLES wraps)*/
+/* page-1 FX words as modulated last (synth, drum, master FX; words 0..3): the same for screens that read the stored words */
+static volatile int16_t ql_p1_shown[3][4];
+static volatile uint32_t ql_p1_at[3][4];
+static volatile uint8_t ql_p1_ok[3][4];
+static inline void ql_p1_set(int pos, int k, int16_t v) { ql_p1_shown[pos][k] = v; ql_p1_at[pos][k] = READ_CYCLES(); ql_p1_ok[pos][k] = 1; }
+static inline void ql_p1_note(int pos, int k) { ql_p1_set(pos & 1, k, *FX_PARAM(k)); }
 static ql_st sh_st[3][4];                                     /* shared state per page (synth, drum, master) */
 static ql_st v_st[6][4];                                      /* per synth voice */
 static volatile int16_t disp_all[3][4];                       /* last per-voice output (before amount), screen */
@@ -585,7 +591,7 @@ int ql_apply_fx(void *self, const int16_t *w, int pass)
             if (!FX_PLUGIN(*FX_PARAM(4))) continue;
             ql_p2_mod(FX_PARAM(5 + k), mod, 0);
             ql_p2_shown[1 + pos][k] = *FX_PARAM(5 + k); ql_p2_at[1 + pos][k] = READ_CYCLES(); ql_p2_ok[1 + pos][k] = 1;
-        } else FX_KNOB_MOD(&mod, FX_RANGE(fxtype, k), FX_PARAM(k));
+        } else { FX_KNOB_MOD(&mod, FX_RANGE(fxtype, k), FX_PARAM(k)); ql_p1_note(pos, k); }
         applied = 1;
     }
     return applied;
@@ -603,6 +609,16 @@ int16_t ql_page2_live(int fx, int pos, int k, int16_t stored)
 }
 #ifndef OP1_HOST
 int16_t op1_page2_live(int fx, int pos, int k, int16_t stored) { return ql_page2_live(fx, pos, k, stored); }   /* plugin export */
+#endif
+int16_t ql_page1_live(int pos, int k, int16_t stored)          /* FX word k (0..3) at synth / drum / master FX as an LFO set it last */
+{
+    if (k < 0 || k > 3 || pos < 0 || pos > 2) return stored;
+    if (ql_p1_ok[pos][k] && READ_CYCLES() - ql_p1_at[pos][k] < cpb * 32) return ql_p1_shown[pos][k];
+    ql_p1_ok[pos][k] = 0;
+    return stored;
+}
+#ifndef OP1_HOST
+int16_t op1_page1_live(int pos, int k, int16_t stored) { return ql_page1_live(pos, k, stored); }   /* plugin export */
 #endif
 
 /* note-on (LFO object vt+0x1c, called by VoiceCtl for each note-on; v = synth voice, -1 = drums) */
