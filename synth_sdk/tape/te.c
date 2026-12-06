@@ -415,6 +415,11 @@ static int32_t xq(int32_t s) { return OP1_Q10(X0) + (int32_t)(((int64_t)(s - te.
 void te_draw(void *r)
 {
     if (te.t < 0) return;
+    {                                                              /* a message stays 1 s (from its first frame) */
+        static const char *shown; static uint32_t t0;
+        if (te.msg != shown) { shown = te.msg; t0 = op1_cycles(); }
+        else if (te.msg && op1_cycles() - t0 > 400000000u) te.msg = shown = 0;
+    }
     char s[40], *p;
     int32_t a, b; sel_range(&a, &b);
     const int sel = te.s1 > te.s0;

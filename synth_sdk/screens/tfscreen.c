@@ -697,8 +697,26 @@ static void lmarks(void *r, int32_t y, int32_t x0, int32_t x1, int32_t xa, int32
         }
     #undef CLAMP
 }
+/* join (Shift + scissors): two clips of track t that touch (one's end = the other's start) at a boundary within
+ * 0.25 s of the head; -> 1 with their rows */
+static int join_pair(int t, int32_t head, int *ia, int *ib)
+{
+    int32_t best = 11026;
+    *ia = *ib = -1;
+    for (int i = 0; i < NCLIPS; i++) {
+        if (!CLIP_USED[i] || CLIPS[i * 3] != t) continue;
+        for (int k = 0; k < NCLIPS; k++) {
+            if (k == i || !CLIP_USED[k] || CLIPS[k * 3] != t || CLIPS[k * 3 + 1] != CLIPS[i * 3 + 2]) continue;
+            const int32_t d = head > CLIPS[i * 3 + 2] ? head - CLIPS[i * 3 + 2] : CLIPS[i * 3 + 2] - head;
+            if (d < best) { best = d; *ia = i; *ib = k; }
+        }
+    }
+    return *ia >= 0;
+}
 static void lane(void *r, int t, int32_t y, int32_t x0, int32_t x1, int32_t head, int32_t win, int32_t thick, int on, int big)
 {
+    int ja = -1, jb = -1;
+    if (on && SHIFT && T_MODE != 1) join_pair(t, head, &ja, &jb);   /* Shift held: the clips a join would merge, green */
     const int32_t cx = (x0 + x1) / 2, half = (x1 - x0) / 2, span = win * SR;
     #define XOF(v) xof(cx, half, span, (v), head)
     #define CLAMP(v) ((v) < x0 ? x0 : (v) > x1 ? x1 : (v))
@@ -711,7 +729,7 @@ static void lane(void *r, int t, int32_t y, int32_t x0, int32_t x1, int32_t head
         const int32_t a = XOF(CLIPS[i * 3 + 1]), b = XOF(CLIPS[i * 3 + 2]);
         if (b <= x0 || a >= x1) continue;
         const int under = on && CLIPS[i * 3 + 1] <= head && head < CLIPS[i * 3 + 2];   /* the clip under the head: red */
-        ln(r, CLAMP(a), y, CLAMP(b), y, thick, tm_tr[t].mute || tm_tr[t].stop ? c_dim : on ? (rec_red || under ? c_red : c_blue) : c_grey);
+        ln(r, CLAMP(a), y, CLAMP(b), y, thick, i == ja || i == jb ? c_green : tm_tr[t].mute || tm_tr[t].stop ? c_dim : on ? (rec_red || under ? c_red : c_blue) : c_grey);
     }
     if (on && T_MODE == 1 && TAKE_B >= TAKE_A) {                 /* the take, while it is recorded */
         const int32_t a = XOF(TAKE_A), b = XOF(TAKE_B);
@@ -903,6 +921,17 @@ int tfs_key(int code, int pressed)                               /* key thread: 
     if (code == 0x0C && !SHIFT) {                                /* scissors: split the active track's clip at its head */
         if (pressed && T_MODE != 1) {                            /* (R246's split: Clips::update_clip(track, pos, 0)) */
             ((void (*)(int, int32_t, int))0x0195CF9C)(sel, tm_head_pos(sel), 0);
+            extern volatile uint8_t tm_reload_after_clip; tm_reload_after_clip = 1;
+        }
+        return 1;
+    }
+    if (code == 0x0C && SHIFT) {                                 /* Shift + scissors: join the two clips at the head's boundary */
+        int ia, ib;
+        if (pressed && T_MODE != 1 && join_pair(sel, tm_head_pos(sel), &ia, &ib)) {
+            const int32_t rec[3] = { sel, CLIPS[ia * 3 + 1], CLIPS[ib * 3 + 2] };
+            ((void (*)(void *, int))0x0195D5F8)((void *)0x01AA8D70, ib);   /* Clips::delete_clip (both), then add_clip */
+            ((void (*)(void *, int))0x0195D5F8)((void *)0x01AA8D70, ia);
+            ((int (*)(void *, const int32_t *))0x0195CCEC)((void *)0x01AA8D70, rec);
             extern volatile uint8_t tm_reload_after_clip; tm_reload_after_clip = 1;
         }
         return 1;

@@ -296,9 +296,31 @@ void du_rx_poll(void)
     RX_PARSE();
 }
 
+/* receiving (a file staged): "RECEIVING UPDATE" over the current screen, the tape stopped first; off at COMMIT (the
+ * prompt) or 3 s without a file write (the host gave up) */
+extern int dp_receiving;
+static uint32_t rx_t;
+static uint32_t cyc(void) { uint32_t c; __asm__ volatile ("%0 = CYCLES;" : "=d"(c)); return c; }
+static void key_inject(int code, int down)                         /* into R246's key queue, as the key-scan ISR */
+{
+    volatile uint32_t *rd = (volatile uint32_t *)0x01DD5244, *wr = (volatile uint32_t *)0x01DD5248;
+    uint32_t m; __asm__ volatile ("cli %0;" : "=d"(m));
+    const uint32_t w = *wr, nx = (w + 1) & 0xFF;
+    if (nx != *rd && !*(volatile uint8_t *)0x01DD524D) { ((volatile uint16_t *)0x01DD5044)[w] = (uint16_t)(code | (down ? 1 : 0) << 8); *wr = nx; }
+    __asm__ volatile ("sti %0;" : : "d"(m));
+    ((void (*)(void))0x019C2F04)();                               /* KeyHandler::signal */
+}
+static void receiving(void)
+{
+    if (!dp_receiving) {
+        dp_receiving = 1;
+        if (*(volatile int32_t *)0xFF802960) { key_inject(0x23, 1); key_inject(0x23, 0); }   /* the tape runs: STOP */
+    }
+    rx_t = cyc();
+}
 static int fd_w = -1;
-static int f_open(void *c, const char *p) { (void)c; Y_MKDIR(DU_STAGE_DIR, 0x1FF); fd_w = Y_OPEN(p, O_CREATE, 0x180); return fd_w < 0; }
-static int f_write(void *c, const uint8_t *p, uint32_t n) { (void)c; return Y_WRITE(fd_w, p, n) != (int)n; }
+static int f_open(void *c, const char *p) { (void)c; receiving(); Y_MKDIR(DU_STAGE_DIR, 0x1FF); fd_w = Y_OPEN(p, O_CREATE, 0x180); return fd_w < 0; }
+static int f_write(void *c, const uint8_t *p, uint32_t n) { (void)c; receiving(); return Y_WRITE(fd_w, p, n) != (int)n; }
 static int f_close(void *c) { (void)c; int r = Y_CLOSE(fd_w); fd_w = -1; return r; }
 static int f_remove(void *c, const char *p) { (void)c; return Y_UNLINK(p); }
 /* ---- prompt: COMMIT -> "UPDATE READY", T1 restart / T2 cancel ---- */
@@ -483,7 +505,8 @@ void du_service(void)
         if (n > 0) send_sysex(rep, n);
     }
     if (cancel_req && inited) { du_abort(&sess); cancel_req = 0; prompt = 0; }   /* next COMMIT: STATE = cancelled */
-    if (prompt || du_own.in) prompt_show(prompt);
+    if (dp_receiving && (prompt || cyc() - rx_t > 1200000000u)) dp_receiving = 0;   /* COMMIT, or 3 s quiet */
+    if (prompt || dp_receiving || du_own.in) prompt_show(prompt || dp_receiving);
     if (restart_req) {
         dp_restarting = 1;
         DELAY_MS(400);                                             /* reply out, "RESTARTING" drawn (GUI thread) */
