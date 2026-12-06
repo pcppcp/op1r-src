@@ -83,6 +83,7 @@ void fr_snap(void)                                          /* audio ISR, after 
     { extern void tp_decide(void); tp_decide(); }           /* tape mix takeover for the next block (usbtrack.c) */
 #ifndef OP1_HOST
     { extern void tm_block(void); tm_block(); }             /* the free tape machine (tape/tm.c, docs/82) */
+    { extern void te_fw_audio(void); te_fw_audio(); }       /* tape clip editor: play / scrub (tape/te_fw.c) */
 #endif
     if (sc_want) sc_want--;
     if (fr_src != 1 || !MFX_ON()) return;

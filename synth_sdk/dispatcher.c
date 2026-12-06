@@ -1235,6 +1235,8 @@ void key_event_hook(int code, int pressed)
         if (pressed && fg_list_open() && list_key) { swallowed[code] = 1; KEY_DISPATCH(list_key, 1); KEY_DISPATCH(list_key, 0); return; } }
     if (du_prompt_key(code, pressed)) return;                    /* dev update prompt: T1 restart / T2 cancel */
     if (pressed) { extern void tfs_state_flush(void); tfs_state_flush(); }   /* FREE tracks saved first: its screen consumes keys */
+    { extern int te_fw_combo(int, int, int, int), te_fw_key(int, int);   /* tape clip editor (tape/te_fw.c): tape + scissors */
+      if (te_fw_combo(code, pressed, key_down[0x04], CUR_MODE_ID == 2) || te_fw_key(code, pressed)) return; }
     { extern int tfs_key(int, int); if (tfs_key(code, pressed)) return; }   /* free tape machine screen: T1..T4 */
     extern int ms_key(int code, int pressed, int on_tape);
     if (code == 0x15 && pressed && se_ready && se_is_open()) { se_open_close(0); se_swap(); }   /* SEQ leaves the sample
@@ -1556,6 +1558,7 @@ void knob_event_hook(int knob, int16_t *delta)
     if (knob >= 0 && knob < 4 && !mx_pan[knob] && *(volatile uint8_t *)0x01DD7F78 && fr_src == 2 && CUR_SCREEN_ID == MIXER_SCREEN_ID) {
         fr_send_turn(knob, *delta); mx_changed = 1; return;
     }
+    { extern int te_fw_knob(int, int); if (te_fw_knob(knob, *delta)) return; }   /* tape clip editor (tape/te_fw.c) */
     { extern int tfs_knob(int, int); if (tfs_knob(knob, *delta)) return; }   /* free tape machine screen (docs/82) */
     { extern int ms_knob(int knob, int delta); if (ms_knob(knob, *delta)) return; }   /* MIDI seq view: white */
     if (knob == 3 && *(volatile uint8_t *)0x01DD7F78 && tape_page()) { tm_turn(*delta); return; }  /* tape: jump */

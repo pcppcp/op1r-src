@@ -242,6 +242,8 @@ static int ts_pass(int arg)
     return 0;
 }
 
+void tape_flush_all(void) { for (int i = 0; i < TS_N; i++) ts_saved[i].job = 0; while (ts_pass(2)) {} }   /* every dirty clip saved whole
+                                                              * (tape/te_fw.c: before the clip editor rewrites the file) */
 int tape_service(int arg)
 {
 #if defined(WDOG) && !defined(OP1_HOST)

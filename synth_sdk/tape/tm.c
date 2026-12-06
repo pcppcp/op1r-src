@@ -1186,6 +1186,7 @@ static void tm_rec_body(void *bus)
 }
 #endif
 
+void tm_reload(void) { tm_refresh_all(); }                         /* the tape file changed under us (tape/te_fw.c) */
 int32_t tm_head_pos(int t) { return (int32_t)(head[t] >> 32); }   /* GUI: head in samples */
 int tm_span(int t, int32_t *lo, int32_t *hi)                     /* GUI: the track's own loop (1 if on) */
 {

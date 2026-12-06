@@ -117,7 +117,8 @@ void tool_service(void)                                         /* main loop: se
     for (int i = 0; i < op1_tool_count; i++) if (op1_tools[i]->service) op1_tools[i]->service();
 #ifndef OP1_HOST
     { extern void ext_engine_service(void); ext_engine_service(); }   /* extended synth engines (dispatcher.c, op1r 60) */
-    { extern void kn_ext_service(void); kn_ext_service(); }   /* Heaven's Gates: edited patterns stored (hvnsg8s/hl_glue.c) */
+    { extern void kn_ext_service(void); kn_ext_service(); }
+    { extern void te_fw_service(void); te_fw_service(); }   /* tape clip editor (tape/te_fw.c) */   /* Heaven's Gates: edited patterns stored (hvnsg8s/hl_glue.c) */
 #endif
     if (!ov_obj) return;
     uintptr_t *obj = page_obj();
