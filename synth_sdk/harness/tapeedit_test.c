@@ -32,14 +32,19 @@ int te_clip_del(int t, int32_t a, int32_t b)
 static int invalidated;
 void te_invalidate(int32_t a, int32_t b) { (void)a; (void)b; invalidated++; }
 void *te_alloc(unsigned n) { return calloc(1, n); }
+static char saved_names[8][16]; static int nsaved_names; static int16_t sfile[TE_SAMPLE_MAX + 100]; static int32_t sfile_n, sfile_len;
+int te_sample_exists(const char *name) { for (int i = 0; i < nsaved_names; i++) if (!strcmp(saved_names[i], name)) return 1; return 0; }
+int te_sample_begin(const char *name) { (void)name; sfile_n = 0; return 0; }
+int te_sample_write(const int16_t *d, int n) { memcpy(sfile + sfile_n, d, n * 2); sfile_n += n; return 0; }
+int te_sample_end(const char *name, int32_t n) { if (!name) return 1; snprintf(saved_names[nsaved_names++], 16, "%s", name); sfile_len = n; return 0; }
 
 static struct { int32_t x0, y0, x1, y1, w; uint8_t c[4]; } L[8192]; static int nl;
 void host_raster_line(void *r, const void *p0, const void *p1, int32_t w, const uint8_t *c)
 { (void)r; const op1_pt *a = p0, *b = p1; if (nl < 8192) { L[nl].x0 = a->x; L[nl].y0 = a->y; L[nl].x1 = b->x; L[nl].y1 = b->y; L[nl].w = w; memcpy(L[nl].c, c, 4); nl++; } }
 void *host_raster(void) { return (void *)1; }
-static struct { int x, y, align; uint8_t c[4]; char s[40]; } T[16]; static int nt;
+static struct { int x, y, align; uint8_t c[4]; char s[40]; } T[64]; static int nt;
 void host_text(int x, int y, int align, const char *s, const uint8_t *c)
-{ if (nt < 16) { T[nt].x = x << 10; T[nt].y = y; T[nt].align = align; memcpy(T[nt].c, c, 4); snprintf(T[nt].s, 40, "%s", s); nt++; } }
+{ if (nt < 64) { T[nt].x = x << 10; T[nt].y = y; T[nt].align = align; memcpy(T[nt].c, c, 4); snprintf(T[nt].s, 40, "%s", s); nt++; } }
 static void frame(const char *label)
 {
     nl = 0; nt = 0; te_draw((void *)1);
@@ -86,6 +91,8 @@ int main(int argc, char **argv)
         frame("T2 cut: silence (two clips)");
         te.mode = TE_M_GAIN; te.gain_db2 = -12; frame("Shift + T3 gain: red = dB"); te.mode = TE_M_EDIT;
         te.job = TE_J_NORM; te.pass = 2; te.jpos = te.ja = CA; te.jb = CB; frame("working: progress");
+        te.job = TE_J_NONE; te.s0 = CA + 44100; te.s1 = CA + 44100 * 3; te_name_open(); te.msg = 0; te.nabc = 7; te_name_cursor(-2);
+        frame("REC: save as a sample, the name (blue letter, push inserts, green cursor, Shift + green deletes)");
         return 0;
     }
     /* open: no clip under the head -> refused; the clip -> its range */
@@ -155,6 +162,22 @@ int main(int argc, char **argv)
     te.head = CA + 100000; te_scrub_turn(1024);
     for (int k = 0; k < 200; k++) te_block(l, r);
     assert(te.scrub == 0 && te.head > CA + 100000 && te.head < CA + 100000 + 44100);
+    /* save as a sample: default name, editing, the job writes the selection (gaps silent), a taken name refused */
+    te.s0 = CA + 1000; te.s1 = CA + 1000 + 50000; te.mode = TE_M_EDIT;
+    assert(te_name_open() && te.mode == TE_M_NAME && !strcmp(te.name, "tape 1") && te.ncur == 6);
+    te_name_delete(-1); assert(!strcmp(te.name, "tape ") && te.ncur == 5);
+    te.nabc = 0; te_name_letter(-2); assert(TE_ABC[te.nabc] == ' ');
+    te_name_letter(3); assert(TE_ABC[te.nabc] == 'b'); te_name_insert(); assert(!strcmp(te.name, "tape b"));
+    te_name_cursor(-10); assert(te.ncur == 0); te_name_delete(1); assert(!strcmp(te.name, "ape b") && te.ncur == 0);
+    te_name_cursor(99); assert(te.ncur == 5);
+    for (int i = 0; i < 20; i++) te_name_insert();
+    assert(te.nlen == TE_NAME_MAX);
+    te.nlen = 0; te.name[0] = 0; te.ncur = 0; te_name_insert(); te_name_insert();
+    assert(te_name_save()); run();
+    assert(sfile_n == 50000 && sfile_len == 50000 && !memcmp(sfile, tape[1] + CA + 1000, 50000 * 2) && te.msg && !strcmp(te.msg, "saved"));
+    assert(te_name_open() && !strcmp(te.name, "tape 1"));
+    strcpy(te.name, "bb"); te.nlen = 2; assert(!te_name_save() && !strcmp(te.msg, "name taken"));
+    te.mode = TE_M_EDIT; te.s0 = CA; te.s1 = CA + TE_SAMPLE_MAX + 1; assert(!te_name_open() && !strcmp(te.msg, "max 6 s"));
     printf("tapeedit: ok\n");
     return 0;
 }

@@ -3,7 +3,8 @@
  *   top-left: the active track's number in a box (as stock); top: its head as m:ss:ms; top-right: its speed (blue)
  *   and "rev" (red); middle: a window of +-8 s around its own head (fixed in the middle), clips blue, its loop green;
  *   bottom: the four tracks as thin lanes around their own heads, the active one's clips blue, the others grey.
- * Keys (consumed on this screen): T1..T4 select; s1 / s2 / s3 (0x2D / 0x2E / 0x2F) set the active track's loop in /
+ * Keys (consumed on this screen): T1..T4 select; Shift + s1 / s2: the head to the start / end of the clip under it;
+ * s1 / s2 / s3 (0x2D / 0x2E / 0x2F) set the active track's loop in /
  * out at its head and toggle it (out also switches it on), as stock does for the global loop. Knobs: white speed
  * (ratios; Shift: fine), red record level (Shift + red: marker jump), Shift + s5 reverse; blue / green R246's. Every other key stays R246's.
  * Text in the stock font (op1_text_*, lowercase); lines with Raster::line. Clips from db2::Clips (0x01AA8D70:
@@ -987,6 +988,15 @@ int tfs_key(int code, int pressed)                               /* key thread: 
     if (!pressed) return 1;
     volatile tm_track *tr = &tm_tr[sel];
     const int32_t h = tm_head_pos(sel);
+    if (SHIFT && code != 0x2F) {                                 /* Shift + s1 / s2: the head to the start / end of the clip under it */
+        for (int i = 0; i < NCLIPS; i++)
+            if (CLIP_USED[i] && CLIPS[i * 3] == sel && CLIPS[i * 3 + 1] <= h && h < CLIPS[i * 3 + 2]) {
+                const int32_t e = CLIPS[i * 3 + 2] > TM_MAXPOS ? TM_MAXPOS : CLIPS[i * 3 + 2];
+                tm_set_head(sel, code == 0x2D ? CLIPS[i * 3 + 1] : e - 1);   /* (end: its last sample, still on it) */
+                break;
+            }
+        return 1;                                                /* (not on a clip: nothing) */
+    }
     tr->lsh = 0;                                                 /* a loop set by hand drops a scheduled move */
     if (code == 0x2D) { tr->lin = h; tr->lset = 1; if (tr->lout <= tr->lin) tr->lon = 0; }   /* s1: in (marker even if off) */
     else if (code == 0x2E) {                                     /* s2: out, the loop on */

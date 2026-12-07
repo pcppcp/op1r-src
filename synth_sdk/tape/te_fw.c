@@ -5,6 +5,8 @@
 #include "../op1_synth.h"
 #include "../screens/slotown.h"
 #include "te.h"
+static int16_t pv_b[2][TE_STEP]; static volatile int32_t pv_blk[2] = { -1, -1 }; static volatile int32_t pv_pos, pv_len;   /* library preview */
+static void pv_start(void);
 
 #define Y_OPEN     ((int (*)(const char *, int, int))0x01A997F4)
 #define Y_CLOSE    ((int (*)(int))0x01A99908)
@@ -79,6 +81,54 @@ int te_clip_del(int t, int32_t a, int32_t b)
 void te_invalidate(int32_t a, int32_t b) { INVALIDATE(a, b); tm_reload(); }
 void *te_alloc(unsigned n) { return MALLOC(n); }
 
+/* ---- sampler presets (te.c REC): user/audio/preset_synth/sampler/<name>.raw + a synth_user row (folder "sampler", what the
+ * sampler entry of the synth list shows), then
+ * R246 reloads its preset list (load_synth_presets 0x01A0567C, as the snapshot save does) ---- */
+#define Y_MKDIR    ((int (*)(const char *, int))0x01A9A886)   /* (as devupd/du_fw.c) */
+#define DB_USER    ((void *(*)(void))0x0196DD44)                  /* op1.db (synth_user) */
+#define LOAD_SYNTH_PRESETS ((void (*)(void))0x01A0567C)
+#define PRESET_DIR "/yaffs2/user/audio/preset_synth/sampler"   /* the folder the sampler entry lists (synth_type_list 0x01A02440: folder == "sampler") */
+static int sfd = -1;
+static char *cat(char *p, const char *s) { while (*s) *p++ = *s++; *p = 0; return p; }
+static void path_of(char *p, const char *name) { cat(cat(cat(p, PRESET_DIR "/"), name), ".raw"); }
+int te_sample_exists(const char *name)
+{
+    char p[96]; path_of(p, name);
+    const int fd = Y_OPEN(p, 0, 0x100);
+    if (fd < 0) return 0;
+    Y_CLOSE(fd); return 1;
+}
+int te_sample_begin(const char *name)
+{
+    char p[96]; path_of(p, name);
+    Y_MKDIR(PRESET_DIR, 0x1FF);
+    sfd = Y_OPEN(p, 0x241, 0x180);                                /* O_WRONLY | O_CREAT | O_TRUNC */
+    return sfd < 0;
+}
+int te_sample_write(const int16_t *d, int n) { return sfd < 0 || tape_safe_write(sfd, d, (unsigned)n * 2) != n * 2; }
+int te_sample_end(const char *name, int32_t n)
+{
+    if (sfd >= 0) { Y_CLOSE(sfd); sfd = -1; }
+    if (!name) return 1;
+    /* the sampler's patch for a fresh recording (patch_set_sampler 0x01A00850: end = n / 264600 of the buffer) */
+    int32_t e = (int32_t)((int64_t)n * 32767 / 264600); if (e < 1) e = 1; if (e > 32767) e = 32767;
+    char q[600], *p = q, num[12];
+    p = cat(p, "INSERT INTO synth_user (patch,folder) VALUES('{\"adsr\":[64,10746,32767,14096,4000,64,4000,4000],"
+               "\"base_freq\":261.6253662109375,\"fx_active\":false,\"fx_params\":[8000,8000,8000,8000,8000,8000,8000,8000],"
+               "\"fx_type\":\"delay\",\"knobs\":[0,0,");
+    for (int k = 0; k < 2; k++) {
+        char *d = num + 11; *d = 0; int32_t v = e; do { *--d = (char)('0' + v % 10); v /= 10; } while (v);
+        p = cat(p, d); p = cat(p, ",");
+    }
+    p = cat(p, "12000,0,0,11583],\"lfo_active\":false,\"lfo_params\":[16000,16000,16000,16000,0,0,0,0],"
+               "\"lfo_type\":\"tremolo\",\"name\":\"");
+    p = cat(p, name);
+    p = cat(p, "\",\"octave\":0,\"synth_version\":1,\"type\":\"sampler\"}','sampler')");
+    if (op1_db_write(DB_USER(), q)) return 1;
+    LOAD_SYNTH_PRESETS();
+    return 0;
+}
+
 /* ---- screen object over the tape page ---- */
 static uint32_t te_scr[32], te_vt[10];
 static int te_id = -1;
@@ -102,7 +152,7 @@ static int note_draw(void *r)
 static const op1_tool_t note_tool = { 0, 0, note_draw };
 static void say(const char *s) { note = s; note_t = now(); op1_overlay(&note_tool); }
 /* ---- open / close: asked on the key thread, done on the main loop ---- */
-static volatile uint8_t req;                                     /* 1 open, 2 close */
+static volatile uint8_t req;                                     /* 1 open, 2 close, 3 library shown, 4 library closed */
 int te_is_open(void) { return te.t >= 0; }
 static void do_close(void)
 {
@@ -111,10 +161,10 @@ static void do_close(void)
     if (ufd >= 0) { Y_CLOSE(ufd); ufd = -1; }
 }
 volatile int32_t te_last, te_last_head;                         /* (sysmon / op1dev: the last open: 0x100 | err << 4 | track) */
-static void do_open(void)
+static int scr_make(void)                                        /* our screen object for the current (tape) slot */
 {
     const int id = CUR_SCREEN;
-    if (id < 0 || id >= 0x44) return;
+    if (id < 0 || id >= 0x44) return 0;
     if (te_id != id) {                                           /* the object, once (for this slot) */
         void *saved = SCREEN_TABLE[id];
         SCREEN_CTOR(te_scr, id, "usbout.svg");                   /* empty svg: drawn in code */
@@ -123,15 +173,252 @@ static void do_open(void)
         te_vt[3 * 2 + 1] = (uint32_t)scr_update; te_vt[4 * 2 + 1] = (uint32_t)scr_init;
         te_scr[3] = (uint32_t)te_vt;
         te_scr[0] = (uint32_t)SVG_LOAD((void *)te_scr[2]);
-        if (!te_scr[0]) return;
+        if (!te_scr[0]) return 0;
         te_id = id;
     }
+    return 1;
+}
+static void do_open(void)
+{
+    if (!scr_make()) return;
     tape_flush_all();                                            /* the file up to date before we read it */
     const int t = (tm_on ? tm_sel : SEL_TRACK) & 3;
     const int32_t head = tm_on ? tm_head_pos(t) : T_POS >> 6;
     te_last = 0x100 | t; te_last_head = head;
     { const int e = te_open(t, head); if (e) { te_last |= e << 4; say(e == 1 ? "no clip here" : "no memory"); return; } }                                /* no clip under the head / no memory */
     so_install(&own, SCREEN_TABLE, te_id);
+}
+/* ---- clip library: user/cliplib/<n>.raw, names in op1rsettings "clip.<n>", the last loaded "cliplib.last" ---- */
+#include "../screens/op1r_settings.h"
+#define Y_UNLINK   ((int (*)(const char *))0x01A9A3FC)
+#define LIB_DIR    "/yaffs2/user/cliplib"
+#define CB_TAB     ((int16_t *volatile *)0x02040000)            /* the clipboard: a buffer per channel (lift sets the one of its
+                                                                   * track to 0x02040010, 90 s: audio_clipboard 0x0191C9FC) */
+#define CB_AUDIO   ((int16_t *)0x02040010)
+#define CB_STATE   ((volatile int32_t *)0x01AA7100)               /* channel (-1 all), length, kind (1 tape audio); then the same
+                                                                   * three as the key side sees them (drop 0x0191BEA8 needs +0x10 != 0) */
+static char *put_n(char *p, int v) { char d[12]; int n = 0; do { d[n++] = (char)('0' + v % 10); v /= 10; } while (v); while (n) *p++ = d[--n]; *p = 0; return p; }
+static void lib_path(char *p, int idx) { p = cat(p, LIB_DIR "/"); p = put_n(p, idx); cat(p, ".raw"); }
+static void lib_key_name(char *k, int idx) { put_n(cat(k, "clip."), idx); }
+static int32_t lib_size(int idx)                                  /* samples in the file, -1: none */
+{
+    char p[64]; lib_path(p, idx);
+    const int fd = Y_OPEN(p, 0, 0x100);
+    if (fd < 0) return -1;
+    const int n = Y_LSEEK(fd, 0, 2); Y_CLOSE(fd);
+    return n < 0 ? -1 : n / 2;
+}
+static void lib_refresh(void)                                     /* key thread (settings) */
+{
+    te_lib.n = 0;
+    for (int i = 1; i <= TE_LIB_MAX; i++) {
+        char k[16], nm[TE_NAME_MAX + 2]; lib_key_name(k, i);
+        if (op1r_setting_get_str(k, nm, sizeof nm) <= 0) continue;
+        const int32_t n = lib_size(i);
+        if (n < 0) continue;
+        int e = te_lib.n++;
+        te_lib.e[e].idx = (uint8_t)i; te_lib.e[e].len = n;
+        int c = 0; for (; nm[c] && c < TE_NAME_MAX; c++) te_lib.e[e].name[c] = nm[c];
+        te_lib.e[e].name[c] = 0;
+    }
+    if (te_lib.sel >= te_lib.n) te_lib.sel = te_lib.n ? te_lib.n - 1 : 0;
+}
+static int lib_taken(const char *name, int except)
+{
+    for (int i = 0; i < te_lib.n; i++) {
+        if (te_lib.e[i].idx == except) continue;
+        const char *a = te_lib.e[i].name, *b = name; while (*a && *a == *b) a++, b++;
+        if (!*a && !*b) return 1;
+    }
+    return 0;
+}
+static int lib_fd = -1, lib_idx;
+static void lib_load_start(int e)                                 /* key thread: entry e into the clipboard (main loop job) */
+{
+    if (te_lib.job || CLIPQ_BUSY()) { te.msg = "busy"; return; }
+    if (te_lib.e[e].len > TE_CLIPBOARD_MAX) { te.msg = "max 90 s"; return; }
+    lib_idx = te_lib.e[e].idx; te_lib.pos = 0; te_lib.len = te_lib.e[e].len;
+    op1r_setting_put("cliplib.last", lib_idx);
+    te_lib.job = 2;
+}
+static void lib_combo(int code)                                   /* key thread: tape held + S1 / S2 / S3 */
+{
+    if (te_lib.on) return;
+    lib_refresh();
+    if (code == 0x2D) {                                          /* S1: the clip loaded last, again (none: the library) */
+        const int last = op1r_setting_get("cliplib.last", 0);
+        for (int i = 0; i < te_lib.n; i++) if (te_lib.e[i].idx == last) { te_lib.sel = i; lib_load_start(i); say(te.msg ? te.msg : "loading"); return; }
+        code = 0x2F;
+    }
+    if (code == 0x2E) {                                          /* S2: the clip under the head, named first */
+        const int t = (tm_on ? tm_sel : SEL_TRACK) & 3;
+        const int32_t h = tm_on ? tm_head_pos(t) : T_POS >> 6;
+        te_span all[64]; const int n = te_clips(t, all, 64);
+        int k = -1; for (int i = 0; i < n; i++) if (h >= all[i].a && h < all[i].b) k = i;
+        if (k < 0) { say("no clip here"); return; }
+        if (all[k].b - all[k].a > TE_CLIPBOARD_MAX) { say("max 90 s"); return; }
+        if (te_lib.n >= TE_LIB_MAX) { say("library full"); return; }
+        te_lib.st = (int8_t)t; te_lib.sa = all[k].a; te_lib.sb = all[k].b;
+        char nm[TE_NAME_MAX + 1], base[TE_NAME_MAX + 1];         /* the base of the last saved name (default "clip") + the first
+                                                                  * free number */
+        if (op1r_setting_get_str("cliplib.base", base, sizeof base) <= 0) cat(base, "clip");
+        for (int i = 1; i < 1000; i++) {
+            int b = 0; while (base[b] && b < TE_NAME_MAX - 4) { nm[b] = base[b]; b++; }
+            nm[b++] = ' '; put_n(nm + b, i);
+            if (!lib_taken(nm, -1)) break;
+        }
+        te_name_set(nm); te.nabc = 0;
+        te_lib.page = TE_LIB_NAME; te_lib.purpose = TE_LIB_SAVE;
+    } else te_lib.page = TE_LIB_LIST;
+    te.msg = 0; te_lib.on = 1; req = 3;
+}
+static int lib_name_ok(void)                                      /* key thread: T1 on the name page */
+{
+    int k = te.nlen; while (k > 0 && te.name[k - 1] == ' ') te.name[--k] = 0;
+    te.nlen = (uint8_t)k; if (te.ncur > k) te.ncur = (uint8_t)k;
+    if (!k || te.name[0] == ' ') { te.msg = "name?"; return 0; }
+    const int self = te_lib.purpose == TE_LIB_RENAME ? te_lib.e[te_lib.sel].idx : -1;
+    if (lib_taken(te.name, self)) { te.msg = "name taken"; return 0; }
+    char key[16];
+    if (te_lib.purpose == TE_LIB_RENAME) {
+        lib_key_name(key, self); op1r_setting_put_str(key, te.name);
+        lib_refresh(); te_lib.page = TE_LIB_LIST; te.msg = "renamed";
+        return 1;
+    }
+    int idx = 0;                                                 /* a free number: no name and no file */
+    for (int i = 1; i <= TE_LIB_MAX && !idx; i++) {
+        char nm[4]; lib_key_name(key, i);
+        if (op1r_setting_get_str(key, nm, sizeof nm) <= 0 && lib_size(i) < 0) idx = i;
+    }
+    if (!idx) { te.msg = "library full"; return 0; }
+    lib_key_name(key, idx); op1r_setting_put_str(key, te.name);
+    {                                                            /* the next suggestion: this name's base (its trailing number off) */
+        char base[TE_NAME_MAX + 1]; int b = te.nlen;
+        while (b > 0 && te.name[b - 1] >= '0' && te.name[b - 1] <= '9') b--;
+        while (b > 0 && te.name[b - 1] == ' ') b--;
+        if (!b) b = te.nlen;                                     /* (all digits: kept whole) */
+        for (int i = 0; i < b; i++) base[i] = te.name[i];
+        base[b] = 0; op1r_setting_put_str("cliplib.base", base);
+    }
+    lib_idx = idx; te_lib.pos = 0; te_lib.len = te_lib.sb - te_lib.sa;
+    te_lib.job = 1;                                              /* (the main loop writes it, then closes the library) */
+    return 1;
+}
+static int lib_key(int code, int pressed)                         /* key thread, the library shown: 1 = consumed */
+{
+    if (code >= 0x02 && code <= 0x05) { if (pressed && !te_lib.job) { te_lib.pv = 0; req = 4; } return 0; }   /* mode keys (TAPE): close */
+    const int ours = (code >= 0x06 && code <= 0x0C) || (code >= 0x21 && code <= 0x25) || (code >= 0x2D && code <= 0x2F) || (code >= 0x3B && code <= 0x3E);
+    if (!ours) return 0;
+    if (!pressed || te_lib.job) return 1;
+    te.msg = 0;
+    if (te_lib.page == TE_LIB_NAME) {
+        if (code == 0x3B) te_name_insert();
+        else if (code == 0x06) lib_name_ok();
+        else if (code == 0x09) { if (te_lib.purpose == TE_LIB_SAVE) req = 4; else te_lib.page = TE_LIB_LIST; }
+        return 1;
+    }
+    if (te_lib.page == TE_LIB_DELETE) {
+        if (code == 0x06) {
+            char p[64], key[16]; const int idx = te_lib.e[te_lib.sel].idx;
+            lib_path(p, idx); Y_UNLINK(p);
+            lib_key_name(key, idx); op1r_setting_put_str(key, "");
+            lib_refresh(); te_lib.page = TE_LIB_LIST; te.msg = "deleted";
+        } else if (code == 0x09) te_lib.page = TE_LIB_LIST;
+        return 1;
+    }
+    if (!te_lib.n) return 1;
+    if (code == 0x22) { if (!te_lib.pv) pv_start(); else te_lib.pv = te_lib.pv == 1 ? 2 : 1; return 1; }   /* PLAY: preview / pause */
+    if (code == 0x23) { te_lib.pv = 0; return 1; }               /* STOP */
+    if (code == 0x06) lib_load_start(te_lib.sel);
+    else if (code == 0x07) { te_name_set(te_lib.e[te_lib.sel].name); te_lib.page = TE_LIB_NAME; te_lib.purpose = TE_LIB_RENAME; }
+    else if (code == 0x09) te_lib.page = TE_LIB_DELETE;
+    return 1;
+}
+static int lib_knob(int knob, int delta)
+{
+    static int32_t acc[4];
+    if ((acc[knob] > 0 && delta < 0) || (acc[knob] < 0 && delta > 0)) acc[knob] = 0;
+    acc[knob] += delta;
+    const int st = acc[knob] / 1024; acc[knob] -= st * 1024;
+    if (!st || te_lib.job) return 1;
+    if (te_lib.page == TE_LIB_NAME) {
+        if (knob == 0) te_name_letter(st);
+        else if (knob == 1) { if (SHIFT) { for (int i = 0; i < (st < 0 ? -st : st); i++) te_name_delete(st < 0 ? -1 : 1); } else te_name_cursor(st); }
+    } else if (te_lib.page == TE_LIB_LIST && knob == 0 && te_lib.n) {
+        const int s = te_lib.sel + st; te_lib.sel = s < 0 ? 0 : s >= te_lib.n ? te_lib.n - 1 : s;
+        te_lib.pv = 0;                                           /* another clip: the preview stops */
+    }
+    return 1;
+}
+/* preview (PLAY in the list): the chosen file streamed through two 16 k-sample buffers (main loop fills the one the
+ * audio is not in), played at 1x into the tape output */
+static int pv_fd = -1, pv_idx;
+static void pv_start(void)
+{
+    if (te_lib.job) return;
+    pv_idx = te_lib.e[te_lib.sel].idx; pv_len = te_lib.e[te_lib.sel].len; pv_pos = 0;
+    pv_blk[0] = pv_blk[1] = -1;
+    if (pv_fd >= 0) { Y_CLOSE(pv_fd); pv_fd = -1; }
+    te_lib.pv = 1;
+}
+static void pv_service(void)                                      /* main loop */
+{
+    if (!te_lib.pv) { if (pv_fd >= 0) { Y_CLOSE(pv_fd); pv_fd = -1; } return; }
+    if (pv_fd < 0) { char p[64]; lib_path(p, pv_idx); pv_fd = Y_OPEN(p, 0, 0x100); if (pv_fd < 0) { te_lib.pv = 0; return; } }
+    const int32_t cur = pv_pos / TE_STEP;
+    for (int w = 0; w < 2; w++) {                                /* the current block and the next */
+        const int32_t blk = cur + w;
+        if (blk * TE_STEP >= pv_len || pv_blk[0] == blk || pv_blk[1] == blk) continue;
+        const int k = pv_blk[0] == cur ? 1 : 0;                  /* never the one being played */
+        pv_blk[k] = -1;
+        const int32_t n = pv_len - blk * TE_STEP < TE_STEP ? pv_len - blk * TE_STEP : TE_STEP;
+        Y_LSEEK(pv_fd, blk * TE_STEP * 2, 0);
+        if (Y_READ(pv_fd, pv_b[k], (unsigned)n * 2) != n * 2) { te_lib.pv = 0; return; }
+        pv_blk[k] = blk;
+        return;
+    }
+}
+static void lib_service(void)                                     /* main loop: the save / load job, 32 KB a pass */
+{
+    pv_service();
+    if (!te_lib.job) return;
+    const int n = te_lib.len - te_lib.pos < TE_STEP ? te_lib.len - te_lib.pos : TE_STEP;
+    char p[64];
+    if (te_lib.job == 1) {                                       /* save: the clip from the tape file into a library file */
+        if (te_lib.pos == 0 && lib_fd < 0) {
+            tape_flush_all(); Y_MKDIR(LIB_DIR, 0x1FF); lib_path(p, lib_idx);
+            lib_fd = Y_OPEN(p, 0x241, 0x180);
+            if (lib_fd < 0) { te_lib.job = 0; say("no room"); req = 4; return; }
+        }
+        static int16_t b[TE_STEP];
+        int ok = 1;
+        if (n > 0) { te_io_read(te_lib.st, te_lib.sa + te_lib.pos, b, n); ok = tape_safe_write(lib_fd, b, (unsigned)n * 2) == n * 2; te_lib.pos += n; }
+        if (!ok || n <= 0) {
+            Y_CLOSE(lib_fd); lib_fd = -1;
+            if (!ok) { lib_path(p, lib_idx); Y_UNLINK(p); }      /* (its name: dropped from the list, no file) */
+            te_lib.job = 0; req = 4; say(ok ? "saved" : "no room");
+        }
+        return;
+    }
+    /* load: a library file into the clipboard (R246's tape audio kind, one track) */
+    if (te_lib.pos == 0 && lib_fd < 0) {
+        lib_path(p, lib_idx); lib_fd = Y_OPEN(p, 0, 0x100);
+        if (lib_fd < 0) { te_lib.job = 0; say("not loaded"); return; }
+        for (int i = 0; i < 6; i++) CB_STATE[i] = 0;             /* (no clipboard while it fills) */
+        for (int i = 0; i < 4; i++) CB_TAB[i] = 0;
+    }
+    int ok = 1;
+    if (n > 0) { ok = Y_READ(lib_fd, CB_AUDIO + te_lib.pos, (unsigned)n * 2) == n * 2; te_lib.pos += n; }
+    if (!ok || n <= 0) {
+        Y_CLOSE(lib_fd); lib_fd = -1; te_lib.job = 0;
+        if (ok) {
+            const int32_t ch = (tm_on ? tm_sel : SEL_TRACK) & 3;
+            CB_TAB[ch] = CB_AUDIO;                               /* as R246's lift of track ch (clipboard job 2) */
+            CB_STATE[0] = CB_STATE[3] = ch; CB_STATE[1] = CB_STATE[4] = te_lib.len; CB_STATE[2] = CB_STATE[5] = 1;
+        }
+        te.msg = ok ? "loaded" : "not loaded";
+        if (!te_lib.on) say(te.msg);
+    }
 }
 static uint32_t flushed;
 static volatile uint8_t drop_wait;
@@ -143,6 +430,9 @@ void te_fw_service(void)                                         /* main loop */
     if (req == 1) { req = 0; if (te.t < 0) do_open(); }
     if (req == 2) { req = 0; if (te.t >= 0) do_close(); }
     if (te_dev_add[0] == 1) te_dev_add[0] = te_clip_add(te_dev_add[1], te_dev_add[2], te_dev_add[3]) ? 3 : 2;
+    if (req == 3) { req = 0; if (te.t < 0 && scr_make()) so_install(&own, SCREEN_TABLE, te_id); else if (te.t < 0) te_lib.on = 0; }
+    if (req == 4) { req = 0; te_lib.on = 0; if (te.t < 0) so_restore(&own, SCREEN_TABLE); }
+    lib_service();
     if (te.t < 0) return;
     if (drop_wait) {                                             /* the queue empty for 0.5 s (the worker ran the job it popped) */
         static uint32_t t0;
@@ -164,7 +454,7 @@ void te_fw_service(void)                                         /* main loop */
         }
     }
     if (!drop_wait && lift_n > 0) {                              /* the lifted audio back, 64 KB a pass, from the clipboard */
-        const int16_t *src = *(int16_t *const *)0x02040000;      /* the clipboard's buffer (one track) */
+        const int16_t *src = ((int16_t *const *)0x02040000)[*(volatile int32_t *)0x01AA7100 & 3];   /* the lifted track's buffer */
         const int n = lift_n - lift_done < 0x8000 ? lift_n - lift_done : 0x8000;
         if (src && n > 0) te_io_write(te.t, lift_a + lift_done, src + lift_done, n);
         lift_done += n;
@@ -177,6 +467,17 @@ void te_fw_service(void)                                         /* main loop */
 }
 void te_fw_audio(void)                                           /* audio ISR, after the tape mix (fr_snap) */
 {
+    if (te_lib.on && te_lib.pv == 1) {                           /* library preview */
+        for (int i = 0; i < 64; i++) {
+            if (pv_pos >= pv_len) { te_lib.pv = 0; for (; i < 64; i++) OUT_L[i] = OUT_R[i] = 0; return; }
+            const int32_t blk = pv_pos / TE_STEP;
+            const int k = pv_blk[0] == blk ? 0 : pv_blk[1] == blk ? 1 : -1;
+            if (k < 0) { for (; i < 64; i++) OUT_L[i] = OUT_R[i] = 0; return; }   /* (not read yet: wait) */
+            OUT_L[i] = OUT_R[i] = pv_b[k][pv_pos - blk * TE_STEP];
+            pv_pos++;
+        }
+        return;
+    }
     if (te.t >= 0 && (te.play == 1 || te.scrub)) te_block(OUT_L, OUT_R);
 }
 
@@ -184,6 +485,13 @@ void te_fw_audio(void)                                           /* audio ISR, a
 static uint8_t taken[0x40];
 int te_fw_combo(int code, int pressed, int tape_held, int on_tape)   /* tape held + scissors: open / close */
 {
+    if (code >= 0x2D && code <= 0x2F) {                          /* tape + S1 load, S2 save, S3 the clip library */
+        if (!pressed) { if (taken[code]) { taken[code] = 0; return 1; } return 0; }
+        if (!tape_held || !on_tape || te.t >= 0) return 0;
+        taken[code] = 1;
+        lib_combo(code);
+        return 1;
+    }
     if (code != 0x0C) return 0;
     if (!pressed) { if (taken[code]) { taken[code] = 0; return 1; } return 0; }
     if (!tape_held || (!on_tape && te.t < 0)) return 0;
@@ -205,6 +513,7 @@ static void follow(int32_t s)                                    /* keep s in vi
 }
 int te_fw_key(int code, int pressed)
 {
+    if (te_lib.on && code < 0x40) return lib_key(code, pressed);
     if (te.t < 0 || code >= 0x40) return 0;
     if (code >= 0x02 && code <= 0x05) { if (pressed) req = 2; return 0; }   /* mode keys (TAPE: the tape screen again): close, act as usual */
     const int ours = (code >= 0x06 && code <= 0x0C) || (code >= 0x21 && code <= 0x25) || (code >= 0x3B && code <= 0x3E);
@@ -214,6 +523,7 @@ int te_fw_key(int code, int pressed)
     if (te.job != TE_J_NONE && code != 0x22 && code != 0x23) return 1;   /* working: transport only */
     te.msg = 0;
     switch (code) {
+    case 0x3B: if (te.mode == TE_M_NAME) te_name_insert(); break;   /* blue push: the letter in (name) */
     case 0x22: case 0x3E: te_play_key(); break;                  /* PLAY / red push */
     case 0x23: te_stop_key(); break;
     case 0x24: case 0x25: {                                      /* < / >: the head (Shift: the last marker) to a detected peak */
@@ -227,6 +537,7 @@ int te_fw_key(int code, int pressed)
         break;
     }
     case 0x0C: te_undo_do(); break;                              /* scissors: undo */
+    case 0x21: te_name_open(); break;                            /* REC: save the selection as a sampler preset (name first) */
     case 0x0A: {                                                 /* lift: the selection (or the clip) to the clipboard */
         int32_t a = te.s1 > te.s0 ? te.s0 : te.a0, b = te.s1 > te.s0 ? te.s1 : te.a1, id = -1;
         for (int i = 0; i < 512; i++) if (CLIP_USED[i] && CLIPS[i * 3] == te.t && CLIPS[i * 3 + 1] <= a && a < CLIPS[i * 3 + 2]) { id = i; break; }
@@ -248,6 +559,7 @@ int te_fw_key(int code, int pressed)
         break;
     case 0x06: case 0x07: case 0x08: case 0x09: {
         const int k = code - 0x06;
+        if (te.mode == TE_M_NAME) { if (k == 0) te_name_save(); else if (k == 3) te.mode = TE_M_EDIT; break; }
         if (te.mode == TE_M_FADE) {
             if (k == 0) { te_tool(TE_J_FADE); te.mode = TE_M_EDIT; }
             else if (k == 1) te.fd_shape = (uint8_t)((te.fd_shape + 1) % 3);
@@ -269,15 +581,21 @@ int te_fw_key(int code, int pressed)
 }
 int te_fw_knob(int knob, int delta)
 {
+    if (te_lib.on && knob >= 0 && knob < 4) return lib_knob(knob, delta);
     if (te.t < 0 || knob < 0 || knob > 3) return 0;
     static int32_t acc[4];
-    if (knob == 3 && !SHIFT && te.mode != TE_M_GAIN) { te_scrub_turn(delta); return 1; }   /* scrub: the raw turn */
+    if (knob == 3 && !SHIFT && te.mode != TE_M_GAIN && te.mode != TE_M_NAME) { te_scrub_turn(delta); return 1; }   /* scrub: the raw turn */
     if ((acc[knob] > 0 && delta < 0) || (acc[knob] < 0 && delta > 0)) acc[knob] = 0;
     acc[knob] += delta;
     const int st = acc[knob] / 1024;                             /* a step per hardware click */
     acc[knob] -= st * 1024;
     if (!st) return 1;
     const int sh = SHIFT;
+    if (te.mode == TE_M_NAME) {                                  /* blue: letter; green: cursor (Shift: delete before / after) */
+        if (knob == 0) te_name_letter(st);
+        else if (knob == 1) { if (sh) { for (int i = 0; i < (st < 0 ? -st : st); i++) te_name_delete(st < 0 ? -1 : 1); } else te_name_cursor(st); }
+        return 1;
+    }
     switch (knob) {
     case 0:
         if (te.mode == TE_M_FADE) { int p = te.fd_pct + st * 5; te.fd_pct = (uint8_t)(p < 5 ? 5 : p > 100 ? 100 : p); break; }

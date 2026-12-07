@@ -296,9 +296,8 @@ void du_rx_poll(void)
     RX_PARSE();
 }
 
-/* receiving (a file staged): "RECEIVING UPDATE" over the current screen, the tape stopped first; off at COMMIT (the
- * prompt) or 3 s without a file write (the host gave up) */
-extern int dp_receiving;
+/* receiving (a file staged): the tape stopped first; again after 3 s without a file write (a new push) */
+static uint8_t rx_on;
 static uint32_t rx_t;
 static uint32_t cyc(void) { uint32_t c; __asm__ volatile ("%0 = CYCLES;" : "=d"(c)); return c; }
 static void key_inject(int code, int down)                         /* into R246's key queue, as the key-scan ISR */
@@ -312,8 +311,8 @@ static void key_inject(int code, int down)                         /* into R246'
 }
 static void receiving(void)
 {
-    if (!dp_receiving) {
-        dp_receiving = 1;
+    if (!rx_on || cyc() - rx_t > 1200000000u) {
+        rx_on = 1;
         if (*(volatile int32_t *)0xFF802960) { key_inject(0x23, 1); key_inject(0x23, 0); }   /* the tape runs: STOP */
     }
     rx_t = cyc();
@@ -505,8 +504,7 @@ void du_service(void)
         if (n > 0) send_sysex(rep, n);
     }
     if (cancel_req && inited) { du_abort(&sess); cancel_req = 0; prompt = 0; }   /* next COMMIT: STATE = cancelled */
-    if (dp_receiving && (prompt || cyc() - rx_t > 1200000000u)) dp_receiving = 0;   /* COMMIT, or 3 s quiet */
-    if (prompt || dp_receiving || du_own.in) prompt_show(prompt || dp_receiving);
+    if (prompt || du_own.in) prompt_show(prompt);
     if (restart_req) {
         dp_restarting = 1;
         DELAY_MS(400);                                             /* reply out, "RESTARTING" drawn (GUI thread) */

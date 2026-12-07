@@ -131,6 +131,67 @@ int te_cut(void)
     return 1;
 }
 
+/* ---- save the selection as a sampler preset (REC): name it, then a job writes user/audio/preset_synth/sampler/<name>.raw ---- */
+int te_name_open(void)
+{
+    if (te_busy()) return 0;
+    int32_t a, b; sel_range(&a, &b);
+    if (b - a > TE_SAMPLE_MAX) { te.msg = "max 6 s"; return 0; }
+    for (int k = 1; k < 100; k++) {                              /* a free default name: tape 1, tape 2 ... */
+        char *p = te.name; const char *s = "tape "; while (*s) *p++ = *s++;
+        if (k >= 10) *p++ = (char)('0' + k / 10);
+        *p++ = (char)('0' + k % 10); *p = 0;
+        if (!te_sample_exists(te.name)) break;
+    }
+    te.nlen = 0; while (te.name[te.nlen]) te.nlen++;
+    te.ncur = te.nlen; te.mode = TE_M_NAME; te.play = 0;
+    return 1;
+}
+void te_name_set(const char *name)
+{
+    int n = 0; for (; name[n] && n < TE_NAME_MAX; n++) te.name[n] = name[n];
+    te.name[n] = 0; te.nlen = (uint8_t)n; te.ncur = (uint8_t)n;
+}
+void te_name_letter(int steps) { int i = (te.nabc + steps) % TE_NABC; te.nabc = (uint8_t)(i < 0 ? i + TE_NABC : i); }
+void te_name_insert(void)
+{
+    if (te.nlen >= TE_NAME_MAX) return;
+    for (int i = te.nlen; i > te.ncur; i--) te.name[i] = te.name[i - 1];
+    te.name[te.ncur++] = TE_ABC[te.nabc]; te.name[++te.nlen] = 0;
+}
+void te_name_cursor(int steps) { int c = te.ncur + steps; te.ncur = (uint8_t)(c < 0 ? 0 : c > te.nlen ? te.nlen : c); }
+void te_name_delete(int dir)
+{
+    const int at = dir < 0 ? te.ncur - 1 : te.ncur;
+    if (at < 0 || at >= te.nlen) return;
+    for (int i = at; i < te.nlen; i++) te.name[i] = te.name[i + 1];
+    te.nlen--; if (dir < 0) te.ncur--;
+}
+int te_name_save(void)
+{
+    int k = te.nlen; while (k > 0 && te.name[k - 1] == ' ') te.name[--k] = 0;   /* (trailing spaces off) */
+    te.nlen = (uint8_t)k; if (te.ncur > k) te.ncur = (uint8_t)k;
+    if (!te.nlen || te.name[0] == ' ') { te.msg = "name?"; return 0; }
+    if (te_sample_exists(te.name)) { te.msg = "name taken"; return 0; }
+    int32_t a, b; sel_range(&a, &b);
+    if (te_sample_begin(te.name)) { te.msg = "no room"; return 0; }
+    te.ja = a; te.jb = b; te.jpos = a; te.pass = 2; te.job = TE_J_SAVE; te.mode = TE_M_EDIT;
+    return 1;
+}
+static int save_step(void)                                         /* 1 = more */
+{
+    const int n = te.jb - te.jpos < TE_STEP ? te.jb - te.jpos : TE_STEP;
+    if (n > 0) {
+        te_io_read(te.t, te.jpos, buf, n);
+        for (int i = 0; i < n; i++) if (!te_covered(te.jpos + i)) buf[i] = 0;   /* cut gaps: silence */
+        if (te_sample_write(buf, n)) { te.msg = "no room"; te_sample_end(0, 0); return 0; }
+        te.jpos += n;
+        return 1;
+    }
+    te.msg = te_sample_end(te.name, te.jb - te.ja) ? "not saved" : "saved";
+    return 0;
+}
+
 /* ---- audio tools: jobs ---- */
 int te_tool(int job)
 {
@@ -352,6 +413,7 @@ int te_service(void)
         te.pk_done += n;
         return 1;
     }
+    if (te.job == TE_J_SAVE) { if (!save_step()) te.job = TE_J_NONE; return 1; }
     if (te.job != TE_J_NONE) {
         const int j = te.job;
         if (!job_step()) {
@@ -372,7 +434,7 @@ int te_service(void)
 #ifdef OP1_HOST
 extern void host_text(int x, int y, int align, const char *s, const uint8_t *c);
 #else
-static uint32_t tx[12][OP1_TEXT_SIZE / 4]; static uint32_t tx_made_m;
+static uint32_t tx[64][OP1_TEXT_SIZE / 4]; static uint64_t tx_made_m;
 static const int32_t ident[9] = { 1024, 0, 0, 0, 1024, 0, 0, 0, 1024 };
 #endif
 static const uint8_t c_blue[4] = { 0x4D, 0x9E, 0xFF, 0xFF }, c_green[4] = { 0x00, 0xED, 0x95, 0xFF },
@@ -393,27 +455,50 @@ static char *put_time(char *p, int32_t s)                         /* m:ss.cc */
     uint32_t cs = (uint32_t)((int64_t)s * 100 / 44100);
     p = put_u(p, cs / 6000, 1); *p++ = ':'; p = put_u(p, cs / 100 % 60, 2); *p++ = '.'; return put_u(p, cs % 100, 2);
 }
-static void text(void *r, int slot, int x, int y, int align, const char *s, const uint8_t *c)
+static void text_sz(void *r, int slot, int x, int y, int align, const char *s, const uint8_t *c, int size)
 {
 #ifdef OP1_HOST
-    (void)r; (void)slot; host_text(x, y, align, s, c);
+    (void)r; (void)slot; (void)size; host_text(x, y, align, s, c);
 #else
-    static char shown[12][24];
+    static char shown[64][24];
     void *o = tx[slot];
     if (!(tx_made_m >> slot & 1)) {                             /* once per slot: its place and colour are fixed */
-        op1_text_ctor(o, OP1_Q10(x), y, 12, c);
+        op1_text_ctor(o, OP1_Q10(x), y, size, c);
         *(int32_t *)((uint8_t *)o + 0x60) = align;
-        tx_made_m |= 1u << slot; shown[slot][0] = 1;
+        tx_made_m |= 1ull << slot; shown[slot][0] = 1;
     }
     int same = 1; for (int i = 0; i < 24; i++) { if (shown[slot][i] != s[i]) { same = 0; break; } if (!s[i]) break; }
     if (!same) { op1_text_set(o, s); for (int i = 0; i < 24; i++) { shown[slot][i] = s[i]; if (!s[i]) break; } }
     op1_text_draw(o, r, ident);
 #endif
 }
+static void text(void *r, int slot, int x, int y, int align, const char *s, const uint8_t *c) { text_sz(r, slot, x, y, align, s, c, 12); }
 void te_texts_init(void) {}
 static int32_t xq(int32_t s) { return OP1_Q10(X0) + (int32_t)(((int64_t)(s - te.v0) * COLS << 10) / te.vlen); }
+static void draw_name(void *r)                                     /* the name: one text per character (monospaced), the cursor
+                                                                    * a line between them; the letters below, the chosen one white */
+{
+        const int cw = 14, nx = 160 - (TE_NAME_MAX * cw) / 2;
+    for (int i = 0; i < TE_NAME_MAX; i++) {
+        char ch[2] = { i < te.nlen ? (te.name[i] == ' ' ? 0 : te.name[i]) : 0, 0 };
+        text_sz(r, 10 + i, nx + i * cw + cw / 2, 34, 1, ch, c_white, 20);
+    }
+    for (int i = 0; i < TE_NAME_MAX; i++) ln(r, OP1_Q10(nx + i * cw + 2), OP1_Q10(62), OP1_Q10(nx + i * cw + cw - 2), OP1_Q10(62), 0x300, c_grey);
+    const int32_t cx = OP1_Q10(nx + te.ncur * cw);
+    ln(r, cx, OP1_Q10(32), cx, OP1_Q10(64), 0x500, c_green);
+    for (int k = -4; k <= 4; k++) {                            /* the letters: the chosen one in the middle */
+        const int i = ((te.nabc + k) % TE_NABC + TE_NABC) % TE_NABC;
+        char ch[3] = { TE_ABC[i], 0, 0 };
+        if (ch[0] == ' ') { ch[0] = '_'; }
+        text_sz(r, k ? 30 + k + 4 : 29, 160 + k * 20, 82, 1, ch, k ? c_grey : c_white, k ? 16 : 20);
+    }
+    ln(r, OP1_Q10(151), OP1_Q10(108), OP1_Q10(169), OP1_Q10(108), 0x500, c_blue);
+    text(r, 4, 40, 128, 1, "ok", c_white);
+    text(r, 7, 280, 128, 1, "cancel", c_white);
+}
 void te_draw(void *r)
 {
+    if (te_lib.on) { te_lib_draw(r); return; }
     if (te.t < 0) return;
     {                                                              /* a message stays 1 s (from its first frame) */
         static const char *shown; static uint32_t t0;
@@ -433,6 +518,7 @@ void te_draw(void *r)
         p = put_s(s, te.job == TE_J_SCAN ? "reading " : te.pass == 0 ? "saving " : "working "); p = put_u(p, (uint32_t)clampi(pc, 0, 100), 1); put_s(p, "%");
         text(r, 3, 232, 4, 1, s, c_red);
     } else if (te.msg) text(r, 3, 232, 4, 1, te.msg, c_red);
+    if (te.mode == TE_M_NAME) { draw_name(r); return; }
     /* waveform */
     for (int c = 0; c < COLS; c++) {
         const int32_t s0 = te.v0 + (int32_t)((int64_t)te.vlen * c / COLS), s1 = te.v0 + (int32_t)((int64_t)te.vlen * (c + 1) / COLS);
@@ -503,4 +589,47 @@ void te_draw(void *r)
         }
         text(r, 4 + k, 40 + 80 * k, 128, 1, l, c_white);
     }
+}
+
+/* ---- clip library screen ---- */
+te_lib_t te_lib;
+void te_lib_draw(void *r)
+{
+    {
+        static const char *shown; static uint32_t t0;
+        if (te.msg != shown) { shown = te.msg; t0 = op1_cycles(); }
+        else if (te.msg && op1_cycles() - t0 > 400000000u) te.msg = shown = 0;
+    }
+    char s[40], *p;
+    const int pg = te_lib.page;
+    text(r, 0, X0, 4, 0, "", c_white);
+    text(r, 1, X0 + 22, 4, 0, pg == TE_LIB_NAME ? (te_lib.purpose == TE_LIB_SAVE ? "save clip" : "rename") : "clip library", c_lilac);
+    int32_t len = pg == TE_LIB_NAME && te_lib.purpose == TE_LIB_SAVE ? te_lib.sb - te_lib.sa : te_lib.n ? te_lib.e[te_lib.sel].len : 0;
+    { uint32_t cs = (uint32_t)((int64_t)len * 100 / 44100); p = put_u(s, cs / 100, 1); *p++ = '.'; p = put_u(p, cs % 100, 2); put_s(p, " s"); }
+    text(r, 2, X1, 4, 2, len ? s : "", c_white);
+    if (te_lib.job) {
+        p = put_s(s, te_lib.job == 1 ? "saving " : "loading ");
+        p = put_u(p, (uint32_t)(te_lib.len ? (int64_t)te_lib.pos * 100 / te_lib.len : 0), 1); put_s(p, "%");
+        text(r, 3, 232, 4, 1, s, c_red);
+    } else if (te.msg) text(r, 3, 232, 4, 1, te.msg, c_red);
+    if (pg == TE_LIB_NAME) { draw_name(r); return; }
+    if (pg == TE_LIB_DELETE) {
+        p = put_s(s, "delete "); p = put_s(p, te_lib.e[te_lib.sel].name); put_s(p, "?");
+        text_sz(r, 40, 160, 62, 1, s, c_white, 16);
+        text(r, 4, 40, 128, 1, "yes", c_white); text(r, 5, 120, 128, 1, "", c_white); text(r, 6, 200, 128, 1, "", c_white);
+        text(r, 7, 280, 128, 1, "no", c_white);
+        return;
+    }
+    /* the list: the chosen clip in the middle row (white), two above and below (grey) */
+    if (!te_lib.n) text_sz(r, 40, 160, 62, 1, "no clips yet", c_white, 16);
+    else for (int k = -1; k <= 1; k++) {                           /* (three rows: the big middle one needs the room) */
+        const int i = te_lib.sel + k, y = 60 + k * 30, slot = k ? 42 + (k + 1) * 2 : 40;
+        const int ok = i >= 0 && i < te_lib.n;
+        text_sz(r, slot, 40, y, 0, ok ? te_lib.e[i].name : "", k ? c_grey : c_white, k ? 16 : 20);
+        if (ok) { uint32_t cs = (uint32_t)((int64_t)te_lib.e[i].len * 100 / 44100); p = put_u(s, cs / 6000, 1); *p++ = ':'; put_u(p, cs / 100 % 60, 2); }
+        text_sz(r, slot + 1, 290, y + 2, 2, ok ? s : "", k ? c_grey : c_white, 16);
+    }
+    if (te_lib.n) ln(r, OP1_Q10(28), OP1_Q10(62), OP1_Q10(28), OP1_Q10(78), 0x500, te_lib.pv ? c_green : c_blue);   /* green: previewing */
+    text(r, 4, 40, 128, 1, "load", c_white); text(r, 5, 120, 128, 1, "rename", c_white);
+    text(r, 6, 200, 128, 1, "", c_white); text(r, 7, 280, 128, 1, "delete", c_white);
 }

@@ -4,7 +4,7 @@
 #include "../op1_synth.h"
 #include "stroke_font.h"
 
-int dp_files, dp_kb, dp_restarting, dp_fw, dp_receiving;                      /* set by du_fw.c; dp_fw: OP1_vdk.ldr staged */
+int dp_files, dp_kb, dp_restarting, dp_fw;                      /* set by du_fw.c; dp_fw: OP1_vdk.ldr staged */
 
 static const uint8_t c_white[4] = { 0xFF, 0xFF, 0xFF, 0xFF }, c_grey[4] = { 0xAE, 0xB1, 0xDC, 0xFF },
                      c_blue[4] = { 0x4D, 0x9E, 0xFF, 0xFF }, c_green[4] = { 0x00, 0xED, 0x95, 0xFF },
@@ -22,7 +22,6 @@ static void dp_update(void *scr, int dt)
     op1_screen_draw(scr, dt);
     void *r = op1_raster();
     if (dp_restarting) { sf_text(r, DP_X, OP1_Q10(58), DP_S, "RESTARTING", DP_W, c_white); return; }
-    if (dp_receiving) { sf_text(r, DP_X, OP1_Q10(58), DP_S, "RECEIVING UPDATE...", DP_W, c_white); return; }
     char s[40], *p = s;
     num(p, dp_files); while (*p) p++;
     const char *a = dp_files == 1 ? " FILE  " : " FILES  "; while (*a) *p++ = *a++;
