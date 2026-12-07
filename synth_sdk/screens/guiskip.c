@@ -572,6 +572,7 @@ static int slot_of(const uint32_t *b) { if (buf_id[0] == b) return 0; if (buf_id
  * then (record frames only run so), so a skipped tick presents the same pixels; the screens' update() and the hash run
  * every 4th tick, so a change of their own (meters, MIDI) shows within 3 ticks. CALL render at 0x019AB8B2. */
 volatile uint8_t gs_throttle = 1;                /* 0: render every tick (A/B: poke it) */
+volatile uint8_t gs_moving;                      /* a screen's update: its picture moves (STEFAN's lanes), full rate */
 volatile uint32_t gs_skipped;
 volatile uint32_t gs_rcyc[4];                    /* rendered ticks, render cycles / 256 (wall), audio ISR / idle within (/256) */
 static uint8_t idle_n;
@@ -583,6 +584,7 @@ void gs_tick(void *buf)
     if (in != seen) { seen = in; hot = 30; }                     /* input: full rate for half a second (a key's effect, e.g.
                                                                   * STEFAN's wind, may start a few frames later) */
     else if (hot) hot--;
+    if (gs_moving) { gs_moving = 0; if (hot < 8) hot = 8; }    /* (slow movement draws equal frames in a row: no throttle) */
     if (gs_throttle && !gs_off && idle_n >= 2 && !hot && !gs_keys_held && (++n & 3)) { gs_skipped++; return; }   /* and while a key is held */
     n = 0;
 #ifndef OP1_HOST

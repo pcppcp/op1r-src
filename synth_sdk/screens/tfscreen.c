@@ -70,6 +70,8 @@ static const uint8_t c_blue[4] = { 0x4D, 0x9E, 0xFF, 0xFF }, c_green[4] = { 0x00
                      c_dgreen[4] = { 0x00, 0x77, 0x4A, 0xFF }, c_dred[4] = { 0x80, 0x1D, 0x2E, 0xFF };
 
 static void ln(void *r, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t w, const uint8_t *c) { if (x0 != x1 || y0 != y1) sf_line(r, x0, y0, x1, y1, w, c); }
+static void lnf(void *r, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t w, const uint8_t *c)   /* not snapped: moving lines */
+{ if (x0 != x1 || y0 != y1) { op1_pt a = { x0, y0 }, b = { x1, y1 }; op1_raster_line(r, &a, &b, w, c); } }
 static char *put(char *q, const char *s) { while (*s) *q++ = *s++; *q = 0; return q; }
 static char *put_u(char *q, uint32_t v, int w) { char b[10]; int n = 0; do b[n++] = (char)('0' + v % 10); while ((v /= 10) || n < w); while (n) *q++ = b[--n]; *q = 0; return q; }
 static void fmt_speed(char *q, int32_t sp)                       /* "1/2x", "1.37x" */
@@ -669,9 +671,9 @@ static volatile uint8_t rec_held;                                /* REC held (ar
  * head moves; per mark rounding (head-relative) made them step out of step, one pixel apart now and then */
 static int32_t xof(int32_t cx, int32_t half, int32_t span, int32_t v, int32_t head)
 {
-    const int64_t s = px_dev_scale(), den = (int64_t)span << 20;
-    const int64_t pv = (int64_t)(v < 0 ? 0 : v) * half * s / den, ph = (int64_t)(head < 0 ? 0 : head) * half * s / den;
-    return cx + (int32_t)(((pv - ph) * (1 << 20) + s / 2) / s);
+    /* exact (Q10, no pixel rounding): the moving lanes are drawn with lnf, anti-aliased between pixels, so they glide
+     * at the GUI rate instead of stepping a whole pixel every few frames; distances stay constant */
+    return cx + (int32_t)((int64_t)((v < 0 ? 0 : v) - (head < 0 ? 0 : head)) * half / span);
 }
 /* a loop's markers in one lane: in (a tick, big: an open circle on top), out if lp (a tick, big: a filled circle) and,
  * big, the range bar; xa / xb already on screen */
@@ -681,20 +683,20 @@ static void lmarks(void *r, int32_t y, int32_t x0, int32_t x1, int32_t xa, int32
     #define CLAMP(v) ((v) < x0 ? x0 : (v) > x1 ? x1 : (v))
     const int32_t a = xa, h = thick / 2 + OP1_Q10(big ? 3 : 2), g = big ? 0x800 : 0x4CC;
         if (a >= x0 && a <= x1) {
-            ln(r, a, y - h, a, y + h, g, c);
+            lnf(r, a, y - h, a, y + h, g, c);
             if (big) { const int32_t cy = y - h - OP1_Q10(3), q = OP1_Q10(2);   /* the circle: an octagon */
                 static const int8_t ox[9] = { 2, 1, -1, -2, -2, -1, 1, 2, 2 }, oy[9] = { 1, 2, 2, 1, -1, -2, -2, -1, 1 };
-                for (int k = 0; k < 8; k++) ln(r, a + ox[k] * q / 2, cy + oy[k] * q / 2, a + ox[k + 1] * q / 2, cy + oy[k + 1] * q / 2, 0x300, c); }
+                for (int k = 0; k < 8; k++) lnf(r, a + ox[k] * q / 2, cy + oy[k] * q / 2, a + ox[k + 1] * q / 2, cy + oy[k + 1] * q / 2, 0x300, c); }
         }
         if (lp) {
             const int32_t b = xb;
             if (b >= x0 && b <= x1) {
-                ln(r, b, y - h, b, y + h, g, c);
+                lnf(r, b, y - h, b, y + h, g, c);
                 if (big) { const int32_t cy = y - h - OP1_Q10(3);   /* loop out: a filled circle (stacked lines) */
                     static const int8_t hw[5] = { 1, 2, 2, 2, 1 };
-                    for (int k = 0; k < 5; k++) ln(r, b - hw[k] * OP1_Q10(1), cy + (k - 2) * OP1_Q10(1), b + hw[k] * OP1_Q10(1), cy + (k - 2) * OP1_Q10(1), 0x480, c); }
+                    for (int k = 0; k < 5; k++) lnf(r, b - hw[k] * OP1_Q10(1), cy + (k - 2) * OP1_Q10(1), b + hw[k] * OP1_Q10(1), cy + (k - 2) * OP1_Q10(1), 0x480, c); }
             }
-            if (big && b > x0 && a < x1) ln(r, CLAMP(a), y - h, CLAMP(b), y - h, g, c);
+            if (big && b > x0 && a < x1) lnf(r, CLAMP(a), y - h, CLAMP(b), y - h, g, c);
         }
     #undef CLAMP
 }
@@ -723,18 +725,18 @@ static void lane(void *r, int t, int32_t y, int32_t x0, int32_t x1, int32_t head
     #define CLAMP(v) ((v) < x0 ? x0 : (v) > x1 ? x1 : (v))
     {                                                            /* the tape itself: from 0:00 to 6:00 only */
         const int32_t a = XOF(0), b = XOF(0xF2BFA0);             /* (R246's tape end, tape_c::check_pos) */
-        if (b > x0 && a < x1) ln(r, CLAMP(a), y, CLAMP(b), y, 0x400, c_dim);
+        if (b > x0 && a < x1) lnf(r, CLAMP(a), y, CLAMP(b), y, 0x400, c_dim);
     }
     for (int i = 0; i < NCLIPS; i++) {
         if (!CLIP_USED[i] || CLIPS[i * 3] != t) continue;
         const int32_t a = XOF(CLIPS[i * 3 + 1]), b = XOF(CLIPS[i * 3 + 2]);
         if (b <= x0 || a >= x1) continue;
         const int under = on && CLIPS[i * 3 + 1] <= head && head < CLIPS[i * 3 + 2];   /* the clip under the head: red */
-        ln(r, CLAMP(a), y, CLAMP(b), y, thick, i == ja || i == jb ? c_green : tm_tr[t].mute || tm_tr[t].stop ? c_dim : on ? (rec_red || under ? c_red : c_blue) : c_grey);
+        lnf(r, CLAMP(a), y, CLAMP(b), y, thick, i == ja || i == jb ? c_green : tm_tr[t].mute || tm_tr[t].stop ? c_dim : on ? (rec_red || under ? c_red : c_blue) : c_grey);
     }
     if (on && T_MODE == 1 && TAKE_B >= TAKE_A) {                 /* the take, while it is recorded */
         const int32_t a = XOF(TAKE_A), b = XOF(TAKE_B);
-        if (b > x0 && a < x1) ln(r, CLAMP(a), y, CLAMP(b) == CLAMP(a) ? CLAMP(a) + OP1_Q10(1) : CLAMP(b), y, thick, c_red);
+        if (b > x0 && a < x1) lnf(r, CLAMP(a), y, CLAMP(b) == CLAMP(a) ? CLAMP(a) + OP1_Q10(1) : CLAMP(b), y, thick, c_red);
     }
     const int lp = tm_tr[t].lon && tm_tr[t].lout > tm_tr[t].lin;
     if (lp && tm_tr[t].lsh)                                      /* the scheduled range (Shift + < / >): grey, under the loop */
@@ -751,6 +753,11 @@ static void tfs_update(void *scr, int dt)
     if (!made) { make(); extern void tm_ready(void); tm_ready(); }   /* op1r tape markers: loaded once (GUI thread, as stock) */
     if (tm_on == 2) { sl_draw(r); return; }                      /* the slot machine (docs/85) */
     const int32_t head = tm_head_pos(sel) < 0 ? 0 : tm_head_pos(sel);
+    {                                                            /* a head moved: GUI full rate (guiskip.c), else the slow lanes
+                                                                  * step unevenly between throttled frames */
+        static int32_t last[4]; extern volatile uint8_t gs_moving;
+        for (int t = 0; t < 4; t++) { const int32_t h = tm_head_pos(t); if (h != last[t]) { last[t] = h; gs_moving = 1; } }
+    }
     const int rev = tm_tr[sel].speed < 0, mode = T_MODE, armed = UI_STATE == 6 || rec_held;
     rec_red = (uint8_t)(mode == 1 || armed);
     /* boxed track number, dim while the track is muted */
@@ -799,7 +806,7 @@ static void tfs_update(void *scr, int dt)
         const int64_t a = (int64_t)(head - 8 * SR) << 8, b = (int64_t)(head + 8 * SR) << 8;
         for (int64_t k = a <= 0 ? 0 : (a + bar_q8 - 1) / bar_q8; k * bar_q8 <= b && (k * bar_q8 >> 8) <= 0xF2BFA0 && k < 4096; k++) {   /* up to 6:00 */
             const int32_t x = xof(OP1_Q10(155), OP1_Q10(145), 8 * SR, (int32_t)(k * bar_q8 >> 8), head);
-            ln(r, x, OP1_Q10(76), x, OP1_Q10(82), 0x800, c_grey);
+            lnf(r, x, OP1_Q10(76), x, OP1_Q10(82), 0x800, c_grey);
         }
     }
     lane(r, sel, OP1_Q10(68), OP1_Q10(10), OP1_Q10(300), head, 8, OP1_Q10(9), 1, 1);
@@ -811,9 +818,9 @@ static void tfs_update(void *scr, int dt)
             const int32_t x = xof(OP1_Q10(155), OP1_Q10(145), 8 * SR, tm_pos[i], head);   /* as on the stock tape screen (tape/markers.c): a grey
                                                                   * line through the track, a green v above (white at the head) */
             const uint8_t *col = d > -OP1_Q10(2) && d < OP1_Q10(2) ? c_white : c_green;
-            ln(r, x, OP1_Q10(58), x, OP1_Q10(78), 0x400, c_grey);
-            ln(r, x - OP1_Q10(3), OP1_Q10(50), x, OP1_Q10(55), 0x600, col);
-            ln(r, x + OP1_Q10(3), OP1_Q10(50), x, OP1_Q10(55), 0x600, col);
+            lnf(r, x, OP1_Q10(58), x, OP1_Q10(78), 0x400, c_grey);
+            lnf(r, x - OP1_Q10(3), OP1_Q10(50), x, OP1_Q10(55), 0x600, col);
+            lnf(r, x + OP1_Q10(3), OP1_Q10(50), x, OP1_Q10(55), 0x600, col);
         }
     }
     const uint8_t *hc = rec_red ? c_red : c_white;
