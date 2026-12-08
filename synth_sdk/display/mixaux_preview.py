@@ -1,62 +1,43 @@
 #!/usr/bin/env python3
-"""Mock-up of the mixer T1 page with FX2 = aux (docs/54): the stock page (mixer.svg) with the volume digits at half
-size and an unlabelled send knob under each pan knob. Left: aux off (stock), right: aux on.
-Usage: mixaux_preview.py <out.png>   (reads op1_246/content/display/mixer.svg + opfont.svg: keep the PNG local)"""
+"""Mixer T1 with FX2 = aux (docs/54), as screens/mixaux.c draws it: under each pan knob a send knob drawn like it (the
+pan ring and pointer moved down 29 units, the pointer turned -135..+135 degrees for send 0..100 %, ring grey, pointer
+in the track colour) and the volume digits at half size under it. Our parts only: no stock art (meters, labels) and
+no stock font (digits in Iosevka, harness/iosevka.py). Left: a pan knob selected for editing (press), right: all aux.
+Usage: mixaux_preview.py <out.png>"""
 import math, os, sys
-import xml.etree.ElementTree as ET
 HERE = os.path.dirname(os.path.abspath(__file__)); SDK = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(SDK, 'harness')); sys.path.insert(0, HERE)
-import render as R, svgfont, gen_oblique as G
+sys.path.insert(0, os.path.join(SDK, 'harness'))
+import render as R, iosevka
 cairo = R.cairo
-DISP = os.path.join(SDK, '..', 'op1_246', 'content', 'display')
-FONT = svgfont.load(os.path.join(DISP, 'opfont.svg')); FW = G.widths(os.path.join(DISP, 'opfont.svg'))
-COLS = ['#698EFF', '#00ED95', '#FFFFFF', '#FF3A5D']; GREY = '#656579'
-CX = [42.058, 122.058, 199.393, 276.727]                    # panring1..4 cx (mixer.svg)
-VOL = [91, 99, 64, 99]; SEND = [0, 40, 100, 70]             # values shown
+COLS = ['#4D9EFF', '#00ED95', '#FFFFFF', '#FF3A5D']; DARK = '#656579'; SEL = '#8C8CA4'
+CX = [42.058, 122.058, 199.393, 276.727]; PAN_CY = 65.997; R_RING = 10.582; PTR = 13.333; DY = 29
+VOL = [91, 99, 64, 99]; SEND = [10, 50, 100, 90]; PAN = [0, -20, 0, 35]
 
 def rgb(h): return tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
 
-def digits(ctx, s, x, ytop, h, col):                          # opfont digits, h = cap height in units
-    k = h / G.CELL; xx = 0.0; ctx.set_source_rgb(*rgb(col)); ctx.set_line_width(1.5)
-    for ch in s:
-        polys = FONT.get(ch) or []; pts = [p for poly in polys for p in poly]
-        gx0 = min(p[0] for p in pts); top = max(r for r in [-142.4, -57.4, 27.6, 112.7, 197.7, 282.8] if r <= min(p[1] for p in pts) + 1.0)
-        for poly in polys:
-            ctx.move_to(x + xx + (poly[0][0] - gx0) * k, ytop + (poly[0][1] - top) * k)
-            for px, py in poly[1:]: ctx.line_to(x + xx + (px - gx0) * k, ytop + (py - top) * k)
-            ctx.stroke()
-        xx += (FW.get(ch, G.SPACE) + G.GAP) * k * G.CELL / G.TEXT_H
+def knob(ctx, cx, cy, deg, ring, ptr):
+    ctx.set_line_width(1.25); ctx.set_line_cap(cairo.LINE_CAP_BUTT)
+    ctx.new_path(); ctx.set_source_rgb(*rgb(ring)); ctx.arc(cx, cy, R_RING, 0, 2 * math.pi); ctx.stroke()
+    a = math.radians(deg); ctx.set_source_rgb(*rgb(ptr))
+    ctx.move_to(cx, cy); ctx.line_to(cx + PTR * math.sin(a), cy - PTR * math.cos(a)); ctx.stroke()
 
-def width(s, h): return sum((FW.get(ch, G.SPACE) + G.GAP) for ch in s) * h / G.TEXT_H - G.GAP * h / G.TEXT_H
-
-def send_knob(ctx, cx, cy, v, col, r=10.582):                 # ring (16 segments) + pointer -135..+135 deg
-    ctx.set_line_width(1.5); ctx.set_line_cap(cairo.LINE_CAP_BUTT)
-    ctx.set_source_rgb(*rgb(GREY))
-    for i in range(16):
-        a0, a1 = i / 16 * 2 * math.pi, (i + 1) / 16 * 2 * math.pi
-        ctx.move_to(cx + r * math.sin(a0), cy - r * math.cos(a0)); ctx.line_to(cx + r * math.sin(a1), cy - r * math.cos(a1)); ctx.stroke()
-    a = math.radians(-135 + 270 * v / 100)
-    ctx.set_source_rgb(*rgb(col))
-    ctx.move_to(cx, cy); ctx.line_to(cx + (r - 2.7) * math.sin(a), cy - (r - 2.7) * math.cos(a)); ctx.stroke()
-
-def page(ctx, aux):
-    svg = ET.parse(os.path.join(DISP, 'mixer.svg')).getroot()
-    R.draw_svg(ctx, svg, {}, hidden={'lev1', 'lev2', 'lev3', 'lev4'})
+def page(ctx, pan_sel):
     for t in range(4):
-        s = str(VOL[t])
-        if not aux:
-            digits(ctx, s, CX[t] - 28.3, 85.3, 53.3 / 1.25 * 1.0, COLS[t])        # stock: lev box 85..139
-        else:
-            send_knob(ctx, CX[t], 90, SEND[t], COLS[t])
-            h = 21.0; digits(ctx, s, CX[t] - width(s, h) / 2, 112, h, COLS[t])
+        sel = t in pan_sel
+        knob(ctx, CX[t], PAN_CY, PAN[t] * 1.35, SEL if sel else DARK, SEL if sel else DARK)
+        knob(ctx, CX[t], PAN_CY + DY, -135 + 270 * SEND[t] / 100, DARK, COLS[t] if not sel else DARK)
+        s = str(VOL[t]); h = 27; w = iosevka.width(s, h)
+        ctx.set_source_rgb(*rgb(COLS[t])); ctx.move_to(CX[t] - w / 2, 112 + h * 0.75); iosevka.show(ctx, s, h)
+        ctx.set_source_rgb(*rgb(DARK)); ctx.move_to(CX[t] - 20, PAN_CY + 4); iosevka.show(ctx, 'L', 11)
+        ctx.move_to(CX[t] + 14, PAN_CY + 4); iosevka.show(ctx, 'R', 11)
 
 def main(out):
     S = 3; W, H = 320 * S, 160 * S; pad = 12
     surf = cairo.ImageSurface(cairo.FORMAT_RGB24, 2 * W + 3 * pad, H + 2 * pad)
     ctx = cairo.Context(surf); ctx.set_source_rgb(0.25, 0.25, 0.27); ctx.paint()
-    for n, aux in enumerate((False, True)):
+    for n, sel in enumerate(({1}, set())):
         ctx.save(); ctx.translate(pad + n * (W + pad), pad); ctx.rectangle(0, 0, W, H); ctx.clip()
-        ctx.set_source_rgb(0, 0, 0); ctx.paint(); ctx.scale(S, S); page(ctx, aux); ctx.restore()
+        ctx.set_source_rgb(0, 0, 0); ctx.paint(); ctx.scale(S, S); page(ctx, sel); ctx.restore()
     surf.write_to_png(out); print('->', out)
 
 if __name__ == '__main__':

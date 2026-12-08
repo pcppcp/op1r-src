@@ -6,6 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); SDK = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import render as R
 sys.path.insert(0, os.path.join(SDK, 'display'))
+ST_PAGES = ('usbout', 'scalepg', 'fxroute', 'settings')   # pages drawn with st_text (screens/stxt.c, size 16)
 def main(out=None, name='usbout'):
     exe = os.path.join(HERE, 'build', name + '_test')
     subprocess.run(['cc', '-O1', '-Wall', '-DOP1_HOST', '-fsanitize=address,undefined', '-I', SDK,
@@ -30,8 +31,9 @@ def main(out=None, name='usbout'):
         for t in fr['text']:
             x, y, c, s = t[:4]
             ctx.set_source_rgb(*(v / 255 for v in c))
-            if len(t) > 4 and t[4] == 1: x -= R.iosevka.width(s.upper(), 9) * 1024 / 2   # centred on x
-            ctx.move_to(x / 1024, y + 9); R.iosevka.show(ctx, s.upper(), 9)   # stock font on the device: Iosevka here
+            em = 16 * 0.78 if name in ST_PAGES else 9               # st_text pages: the stock font at size 16
+            if len(t) > 4 and t[4] == 1: x -= R.iosevka.width(s.upper(), em) * 1024 / 2   # centred on x
+            ctx.move_to(x / 1024, y + (16 * 0.72 if name in ST_PAGES else 9)); R.iosevka.show(ctx, s.upper(), em)   # stock font on the device: Iosevka here
         ctx.restore()
     out = out or os.path.join(SDK, 'display', 'usbout_preview.png')
     surf.write_to_png(out); print('->', out)

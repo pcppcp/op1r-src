@@ -18,6 +18,9 @@ void *host_text_ctor(void *o, int32_t x, int32_t y, int32_t sz, const uint8_t *c
 { txt_t *t = o; (void)sz; t->x = x; t->y = y; memcpy(t->c, c, 4); t->s[0] = 0; return o; }
 void host_text_set(void *o, const char *s) { snprintf(((txt_t *)o)->s, 32, "%s", s); }
 void host_text_draw(void *o, void *r, const int32_t *m) { (void)r; (void)m; drawn[nt++] = o; }
+static txt_t st_pool[16];                                           /* st_text (screens/stxt.h): the page's stock-font text */
+void host_st_text(int32_t x, int32_t y, const uint8_t *c, const char *s)
+{ if (nt >= 16) return; txt_t *t = &st_pool[nt]; t->x = x; t->y = y; memcpy(t->c, c, 4); snprintf(t->s, 32, "%s", s); drawn[nt++] = t; }
 void *host_raster(void) { return (void *)1; }
 void host_screen_draw(void *s, int dt) { (void)s; (void)dt; }
 
