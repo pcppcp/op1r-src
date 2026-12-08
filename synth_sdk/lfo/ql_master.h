@@ -48,6 +48,9 @@ void ml_load(void)                                           /* boot, KeyHandler
     int ty = op1r_setting_get("mltype", 0);
     ml_type = ml_saved_type = (uint8_t)(ty >= 0 && ty < ML_NTYPES ? ty : 0);
     ml_on = ml_saved_on = op1r_setting_get("mlon", 0) == 1;
+    int x = op1r_setting_get("mlqx", 0x8888);                    /* page 2 multipliers: 4 bits each, e + 8 */
+    for (int i = 0; i < 4; i++) qx_me[i] = (int8_t)clampq(((x >> (4 * i)) & 15) - 8, -8, 2);
+    qx_gen++;
 }
 void ml_flush(void)                                          /* key events: what changed since the last save */
 {
@@ -116,6 +119,9 @@ void ml_turn(int knob, int delta, int shift)
         return;
     }
     if (ml_view != 1) return;
+    if (shift) { int x = ql_x_turn(ml_words(), 2, knob, delta);
+        if (x == 2) { int v = 0; for (int i = 0; i < 4; i++) v |= (qx_me[i] + 8) << (4 * i); op1r_setting_put("mlqx", v); }
+        if (x) return; }
     ql_turn(ml_words(), 2, knob, delta, shift);
     ml_dirty = 1;
 }

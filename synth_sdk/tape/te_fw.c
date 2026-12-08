@@ -151,6 +151,12 @@ static int note_draw(void *r)
 }
 static const op1_tool_t note_tool = { 0, 0, note_draw };
 static void say(const char *s) { note = s; note_t = now(); op1_overlay(&note_tool); }
+void op1_toast(const char *text)                                 /* kennel's toast (chopunch/): the same note, lower case */
+{
+    static char t[48]; int i = 0;
+    for (; i < 47 && text[i]; i++) t[i] = text[i] >= 'A' && text[i] <= 'Z' ? (char)(text[i] + 32) : text[i];
+    t[i] = 0; say(t);
+}
 /* ---- open / close: asked on the key thread, done on the main loop ---- */
 static volatile uint8_t req;                                     /* 1 open, 2 close, 3 library shown, 4 library closed */
 int te_is_open(void) { return te.t >= 0; }

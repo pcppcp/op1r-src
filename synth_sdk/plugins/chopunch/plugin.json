@@ -1,0 +1,7 @@
+{
+  "name": "chopunch",
+  "author": "lessavyfav (Chop And Punch 0.25)",
+  "kind": "tool",
+  "symbol": "TOOL_chopunch",
+  "sources": ["chopunch.c", "cp_tool.c"]
+}

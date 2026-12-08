@@ -11,4 +11,5 @@ int sc_map(int note);
 int sc_unmap(int note);
 int sc_down(int note, int mapped_ok);
 int sc_up(int note);
+void sc_reset(void);                                        /* forget all held notes (nothing sounds) */
 #endif

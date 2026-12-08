@@ -49,6 +49,10 @@ int32_t *sc_vc_down(int32_t *rec, uint32_t ret)
     if (n < 0 || n > 127) return rec;                       /* the stock assert stays the stock's */
     int map = sc_type != SC_OFF && MODE_SYNTH && stock_caller(ret) && !seq_ours_live();
     uint32_t im = irq_off();
+    /* VoiceCtl holds no synth note: nothing can be open. A key up with another note than its down (octave moved while
+     * held, a voice flush on a mode switch) leaves counts behind, and a count left on a note keeps its key up from
+     * ever releasing it (seen on the device: F stuck, docs/55) */
+    if (MODE_SYNTH && *(volatile int32_t *)0x01DFF134 == 0) sc_reset();
     int m = sc_down(n, map);
     irq_on(im);
     if (m < 0) return 0;

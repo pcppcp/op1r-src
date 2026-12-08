@@ -66,6 +66,11 @@ int sc_unmap(int note)                                      /* a note that sc_ma
 static int8_t held[128] = { [0 ... 127] = -2 };
 static uint8_t ocnt[128], mcnt[128];
 
+void sc_reset(void)
+{
+    for (int i = 0; i < 128; i++) { held[i] = -2; ocnt[i] = mcnt[i] = 0; }
+}
+
 int sc_down(int note, int mapped_ok)                        /* mapped_ok: this caller / mode is mapped; returns the
                                                                note to play, -1 = do not play */
 {

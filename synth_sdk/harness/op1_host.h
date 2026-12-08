@@ -50,6 +50,8 @@ void  host_text_draw(void *t, void *r, const int32_t *m9);
 #define op1_text_ctor(obj, x, y, sz, c)   host_text_ctor((obj), (x), (y), (sz), (c))
 #define op1_text_set(t, s)                host_text_set((t), (s))
 #define op1_text_draw(t, r, m9)           host_text_draw((t), (r), (m9))
+uint8_t *host_text_rgba(void *t);
+#define op1_text_rgba(t)                  host_text_rgba(t)
 #define OP1_SCREEN_SLOT                   host_slot
 
 static inline int op1_current_slot(void) { return host_slot; }

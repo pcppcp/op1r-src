@@ -42,6 +42,7 @@ extern volatile uint8_t op1r_safe_boot;
     (((void *(*)(void *, int32_t, int32_t, int32_t, const uint8_t *, int32_t))0x01A61904)((obj), (x_q10), (y), (size), (rgba), 0))
 #define op1_text_set(t, str) (((void (*)(void *, const char *))0x01A61AAC)((t), (str)))
 #define op1_text_draw(t, r, m9) (((void (*)(void *, void *, const int32_t *))0x01A6259C)((t), (r), (m9)))
+#define op1_text_rgba(t) ((uint8_t *)(t) + 0x6C)               /* its colour, read at each draw (the mixer digits) */
 #endif
 
 /* audio-thread cycle counters for the resource monitor (screens/sysmon.c): custom synth engines, sampler voices,

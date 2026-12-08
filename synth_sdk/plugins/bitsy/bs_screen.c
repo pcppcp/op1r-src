@@ -27,13 +27,18 @@
 static const uint8_t C_WHITE[4] = { 0xFF, 0xFF, 0xFF, 0xFF }, C_BLUE[4] = { 0x69, 0x8E, 0xFF, 0xFF },
     C_GREEN[4] = { 0x00, 0xED, 0x95, 0xFF }, C_LGREY[4] = { 0xB0, 0xB0, 0xBC, 0xFF }, C_ORANGE[4] = { 0xFF, 0x5B, 0x37, 0xFF },
     C_VEIL[4] = { 0x00, 0x00, 0x00, 0x5A },
-    D_BLUE[4] = { 0x2A, 0x37, 0x60, 0xFF }, D_GREEN[4] = { 0x0B, 0x5A, 0x3D, 0xFF }, D_LGREY[4] = { 0x48, 0x48, 0x4F, 0xFF },
-    D_ORANGE[4] = { 0x6A, 0x2A, 0x1E, 0xFF },
+    /* dim text and labels: 65 % of bright (style guide, Tim 2026-12-02) */
+    D_BLUE[4] = { 0x44, 0x5C, 0xA6, 0xFF }, D_GREEN[4] = { 0x00, 0x9A, 0x61, 0xFF }, D_LGREY[4] = { 0x72, 0x72, 0x7A, 0xFF },
+    D_ORANGE[4] = { 0xA6, 0x3B, 0x24, 0xFF },
+    /* the dots keep the old ~40 % dim: a clear bit must still read as off next to a set one */
+    K_BLUE[4] = { 0x2A, 0x37, 0x60, 0xFF }, K_GREEN[4] = { 0x0B, 0x5A, 0x3D, 0xFF }, K_LGREY[4] = { 0x48, 0x48, 0x4F, 0xFF },
+    K_ORANGE[4] = { 0x6A, 0x2A, 0x1E, 0xFF }, K_WHITE[4] = { 0x48, 0x48, 0x4F, 0xFF },
     F_BLUE[4] = { 0x11, 0x17, 0x29, 0xFF }, F_GREEN[4] = { 0x00, 0x26, 0x18, 0xFF }, F_LGREY[4] = { 0x1C, 0x1C, 0x1E, 0xFF },
-    F_ORANGE[4] = { 0x29, 0x0F, 0x09, 0xFF }, D_WHITE[4] = { 0x48, 0x48, 0x4F, 0xFF };
+    F_ORANGE[4] = { 0x29, 0x0F, 0x09, 0xFF };
 static const uint8_t *const BRIGHT[4] = { C_BLUE, C_GREEN, C_LGREY, C_ORANGE };
 static const uint8_t *const DIM[4] = { D_BLUE, D_GREEN, D_LGREY, D_ORANGE };
-static const uint8_t *const FAINT[4] = { F_BLUE, F_GREEN, F_LGREY, F_ORANGE };   /* an operator that's off */
+static const uint8_t *const KDIM[4] = { K_BLUE, K_GREEN, K_LGREY, K_ORANGE };   /* a dot: clear bit, or set bit of a row that's off */
+static const uint8_t *const FAINT[4] = { F_BLUE, F_GREEN, F_LGREY, F_ORANGE };   /* a clear dot of a row that's off */
 
 /* geometry (screen units) */
 static const int16_t COL_X[4] = { 14, 99, 183, 268 };   /* the encoder columns, as Sketch+ and Heaven's Gates */
@@ -105,13 +110,13 @@ static void canvas(void *r, const bs_ops *o, uint16_t counter)
     for (int k = 0; k < 4; k++) {
         const int on = o->op[k] != BS_OFF;
         const uint16_t v = bs_row(o, k);
-        for (int b = 0; b < 16; b++) dot(r, b, k, (v >> b) & 1 ? (on ? BRIGHT[k] : DIM[k]) : (on ? DIM[k] : FAINT[k]));
+        for (int b = 0; b < 16; b++) dot(r, b, k, (v >> b) & 1 ? (on ? BRIGHT[k] : KDIM[k]) : (on ? KDIM[k] : FAINT[k]));
         const char *n = bs_op_name[o->op[k]];
         ntext(r, S_LAB0 + k, LABEL_X, DOT_Y[k] - LABEL_DY, LABEL_SIZE, 0, on ? n : "", BRIGHT[k]);
         ntext(r, S_LABD0 + k, LABEL_X, DOT_Y[k] - LABEL_DY, LABEL_SIZE, 0, on ? "" : n, DIM[k]);
     }
     const uint16_t a = bs_addr(counter, o);             /* OUT in pure white, as the title (Tim, 0.1): it pops */
-    for (int b = 0; b < 16; b++) dot(r, b, 4, (a >> b) & 1 ? C_WHITE : D_WHITE);
+    for (int b = 0; b < 16; b++) dot(r, b, 4, (a >> b) & 1 ? C_WHITE : K_WHITE);
     ntext(r, S_OUTL, LABEL_X, DOT_Y[4] - LABEL_DY, LABEL_SIZE, 0, "out", C_WHITE);
 }
 

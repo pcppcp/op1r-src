@@ -111,6 +111,10 @@ void *dp_keep_op1r(void *patch, void *fresh)
     void *ol = JV_KEY(patch, "op1r_lfo");              /* the tilt LFO's parameters (lfo/ql_tilt.h) */
     int keepl = jv_type(ol) == JV_OBJECT;
     if (keepl) JV_ASSIGN(JV_KEY(fresh, "op1r_lfo"), ol);
+    void *oq = JV_KEY(patch, "op1r_qlfo");             /* the quad LFO's page 2 (lfo/quadlfo.c) */
+    int keepq = jv_type(oq) == JV_OBJECT;
+    if (keepq) JV_ASSIGN(JV_KEY(fresh, "op1r_qlfo"), oq);
+    extern void qx_slot_loaded(int drum, int slot, const void *op);
     extern void fxx_slot_loaded(int drum, int slot, const void *op);
     extern void tl_slot_loaded(int drum, int slot, const void *op);
     uint32_t doff = (uint32_t)patch - (DRUM_PATCHES + 4);           /* the slot from the patch itself: another thread's */
@@ -118,12 +122,14 @@ void *dp_keep_op1r(void *patch, void *fresh)
         for (int i = 0; i < op1_drum_n; i++) op1_drums[i]->slot_loaded((int)(doff / 0x38), keep ? JV_KEY(fresh, "op1r") : 0);
         fxx_slot_loaded(1, (int)(doff / 0x38), keepx ? JV_KEY(fresh, "op1r_fx") : 0);
         tl_slot_loaded(1, (int)(doff / 0x38), keepl ? JV_KEY(fresh, "op1r_lfo") : 0);
+        qx_slot_loaded(1, (int)(doff / 0x38), keepq ? JV_KEY(fresh, "op1r_qlfo") : 0);
     }
     uint32_t off = (uint32_t)patch - (SYNTH_PATCHES + 4);              /* a synth slot's patch (sampler+, docs/46) */
     if (off < 8 * 0x38 && off % 0x38 == 0) {
         sp_slot_loaded((int)(off / 0x38), keep ? JV_KEY(fresh, "op1r") : 0);
         fxx_slot_loaded(0, (int)(off / 0x38), keepx ? JV_KEY(fresh, "op1r_fx") : 0);
         tl_slot_loaded(0, (int)(off / 0x38), keepl ? JV_KEY(fresh, "op1r_lfo") : 0);
+        qx_slot_loaded(0, (int)(off / 0x38), keepq ? JV_KEY(fresh, "op1r_qlfo") : 0);
     }
     return JV_ASSIGN(patch, fresh);
 }

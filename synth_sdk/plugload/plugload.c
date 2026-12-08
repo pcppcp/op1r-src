@@ -92,6 +92,7 @@ int16_t op1_page2_live(int fx, int pos, int k, int16_t stored);
 int op1_patch_wait(void), op1_patch_idle(void);
 int  eu_fw_note_on(int pos, int note, int key, int vel);           /* seq/seq_core.c */
 int  op1_tool_add(const op1_tool_t *t);                             /* screens/overlay.c */
+int  op1_tool_x_add(const op1_tool_x_t *x);                         /* screens/overlay.c */
 int  op1_harmony_context(int32_t out[4]);                           /* scale/sc_core.c */
 void eu_fw_note_off(int midi);
 extern volatile uint8_t eu_rec_play;
@@ -111,6 +112,7 @@ int op1_last_note(void);                                           /* seqdev/ms_
 #define O_CREATE   0x241
 #define MALLOC     ((void *(*)(unsigned))0x01A9F348)           /* heap 0 */
 #define FREE       ((void (*)(void *))0x01AA0040)
+#define HEAP1_MALLOC ((void *(*)(int, unsigned))0x01AA0318)   /* ADI heap_malloc(heap, size) */
 #define OP_DELETE  ((void (*)(void *))0x01A5E310)           /* frees TE strings (operator new) */
 #define CLIPS_LOAD ((void (*)(void *))0x0195CE88)          /* (clips object) */
 #define DB_HANDLE  ((void *(*)(void))0x0196DD44)            /* user/op1.db: the number map */
@@ -171,6 +173,10 @@ static const struct { const char *name; void *addr; } exports[] = {
     { "sq_synth_knobs_live", (void *)sq_synth_knobs_live }, { "sq_fx_knobs_live", (void *)sq_fx_knobs_live },
     /* sequencers (docs/44) */
     { "sq_dot", (void *)sq_dot }, { "sq_join", (void *)sq_join }, { "sq_split", (void *)sq_split },
+    { "op1_tool_x_add", (void *)op1_tool_x_add },   /* screens/overlay.c (op1r 82) */
+    { "op1_tape_stefan", (void *)op1_tape_stefan }, { "op1_tape_loop_get", (void *)op1_tape_loop_get },   /* tape/tapesvc.c */
+    { "op1_tape_pos_set", (void *)op1_tape_pos_set }, { "op1_tape_transport", (void *)op1_tape_transport },
+    { "op1_toast", (void *)op1_toast }, { "op1_big_alloc", (void *)op1_big_alloc },
     { "op1_tool_add", (void *)op1_tool_add }, { "op1_harmony_context", (void *)op1_harmony_context },   /* screens/overlay.c, scale/sc_core.c */
     { "sq_store_load", (void *)sq_store_load }, { "sq_store_dirty", (void *)sq_store_dirty },
     { "op1_db_last_err", (void *)&op1_db_last_err }, { "eu_fw_note_on", (void *)eu_fw_note_on },
@@ -522,6 +528,8 @@ static int load_file(void *db, const char *file, int *fast)
     }
     if (!r && kind == OP1P_TOOL) {                                  /* tool: keys, main loop, overlay */
         uint8_t *mem = op1_tool_count < OP1_TOOL_MAX ? MALLOC(v.mem_size) : 0;
+        if (!mem && op1_tool_count < OP1_TOOL_MAX) mem = HEAP1_MALLOC(1, v.mem_size);   /* a big tool (Chop And Punch:
+                                                                 * 240 KB of state): heap 1 (heap 0 is fragmented) */
         if (!mem) r = op1_tool_count < OP1_TOOL_MAX ? OP1P_E_SIZE : OP1P_E_HEADER;
         if (!r) {
             op1p_relocate(&v, mem, (uint32_t)mem, imp);

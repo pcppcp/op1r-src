@@ -49,6 +49,25 @@ int op1_tool_add(const op1_tool_t *t)                           /* a plugin file
     return 0;
 }
 
+static const op1_tool_x_t *tool_x[OP1_TOOL_MAX];
+static volatile int tool_xn;
+int op1_tool_x_add(const op1_tool_x_t *x)                       /* exported (plugload.c) */
+{
+    for (int i = 0; i < tool_xn; i++) if (tool_x[i] == x) return 0;
+    if (tool_xn >= OP1_TOOL_MAX) return -1;
+    tool_x[tool_xn] = x;
+    __asm__ volatile ("" ::: "memory");
+    tool_xn++;
+    return 0;
+}
+int tool_knob(int knob, int delta)                              /* KeyHandler thread: 1 = consumed */
+{
+    for (int i = 0; i < tool_xn; i++) if (tool_x[i]->knob && tool_x[i]->knob(knob, delta)) return 1;
+    return 0;
+}
+void tool_block(void) { for (int i = 0; i < tool_xn; i++) if (tool_x[i]->block) tool_x[i]->block(); }   /* audio thread */
+void tool_tape_draw(void *r) { for (int i = 0; i < tool_xn; i++) if (tool_x[i]->tape_draw) tool_x[i]->tape_draw(r); }
+
 int tool_key(int code, int pressed)                             /* KeyHandler thread: 1 = swallowed */
 {
     for (int i = 0; i < op1_tool_count; i++) if (op1_tools[i]->key && op1_tools[i]->key(code, pressed)) return 1;
@@ -118,7 +137,7 @@ void tool_service(void)                                         /* main loop: se
 #ifndef OP1_HOST
     { extern void ext_engine_service(void); ext_engine_service(); }   /* extended synth engines (dispatcher.c, op1r 60) */
     { extern void kn_ext_service(void); kn_ext_service(); }
-    { extern void te_fw_service(void); te_fw_service(); }   /* tape clip editor (tape/te_fw.c) */   /* Heaven's Gates: edited patterns stored (hvnsg8s/hl_glue.c) */
+    { extern void te_fw_service(void); te_fw_service(); }   /* tape clip editor (tape/te_fw.c) */
 #endif
     if (!ov_obj) return;
     uintptr_t *obj = page_obj();

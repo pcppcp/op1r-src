@@ -211,4 +211,7 @@ void tm_screen_draw(void *scr, int dt)
     ((void (*)(void *, int))0x01A5CF94)(scr, dt);
     tm_scr = scr;
     tm_draw();
+#ifndef OP1_HOST
+    { extern void tool_tape_draw(void *); tool_tape_draw(op1_raster()); }   /* tool plugins (screens/overlay.c) */
+#endif
 }

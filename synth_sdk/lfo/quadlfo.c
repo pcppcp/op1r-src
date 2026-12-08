@@ -148,7 +148,7 @@ static inline int ql_mark_quad(unsigned hi) { return (hi & 0xB2) == 0xA0; }
 int ql_is_tilt(const int16_t *w), ql_is_twist(const int16_t *w), ql_is_esc(const int16_t *w);
 static int tl_apply(int pos, int pass);
 
-typedef struct { uint8_t wave, sync, smooth, off, rate, type, tgt, tl, tk; int8_t amt; int16_t a128; uint32_t inc, phoff; uint8_t bloom, mute; } ql_lfo;   /* bloom: the pond's chaos */
+typedef struct { uint8_t wave, sync, smooth, off, rate, type, tgt, tl, tk; int8_t amt; int16_t a128; uint32_t inc, phoff; uint8_t bloom, mute; int8_t xpol; } ql_lfo;   /* bloom: the pond's chaos */
 /* sv: the slewed waveform value; val: what everything reads = sv scaled by the mute gain (1 - mc / 32768; mc 0 = not
  * muted, so val == sv and a state at rest is unmuted); mc moves towards 32768 (muted) or 0 in ql_step */
 typedef struct { uint32_t ph, cnt; int16_t val, rnd, sv; uint16_t mc; uint8_t done; int32_t lx, ly, lz, d1, d2; } ql_st;   /* lx..lz: Lorenz (lz 0 = start); pond: lx..d1 populations, d2 started */
@@ -342,7 +342,8 @@ static const uint8_t ql_def_rate[4] = { 19, 31, 42, 54 };       /* ~0.3 / 1 / 3 
 static void pond_dec(const int16_t *w, int i, ql_lfo *o);    /* lfo/ql_pond.h */
 static void ql_dec(const int16_t *w, int i, ql_lfo *o)
 {
-    if (ql_is_pond(w)) { pond_dec(w, i, o); return; }
+    o->xpol = 0;                                                  /* page 2's polarity: ql_x */
+    if (ql_is_pond(w)) { pond_dec(w, i, o); o->xpol = 0; return; }
     if (ql_is_old(w) || ql_is_fox(w)) {                           /* old format / dropped fox: defaults, amount 0 */
         o->rate = ql_def_rate[i]; o->sync = 0; o->wave = 0; o->smooth = 0; o->off = 0; o->type = QT_VOICE;
         o->tgt = (uint8_t)i; o->tl = o->tk = 0; o->amt = 0; o->a128 = 0; o->mute = 0; o->inc = ql_inc((o->rate << 9) | 0x100); o->phoff = 0;
@@ -373,6 +374,33 @@ static void ql_enc(const ql_lfo *o, int16_t *w, int i)
     ql_put(w, 120, 8, hi);
 }
 /* Shift + push: toggle LFO i's mute in the words (only the marker's bit flips: the LFO's own fields stay as stored) */
+/* Shift page 2 (Shift + < / > switch the Shift view: table / this): per LFO a rate multiplier 2^e (e -8..2: /256 .. x4, free and synced alike) and, synth /
+ * drum only, a polarity (0 +-, 1 +, -1 -; the master keeps its own in the type field). Not in the 8 words (all 128 bits
+ * are used): the patch JSON "op1r_qlfo": {"e": [4], "p": [4]} (synth / drum slot), the master's in the setting "mlqx". */
+#ifndef OP1_HOST
+#define QX_SLOT(pos) (*(volatile int *)((pos) ? 0xFF8016D8 : 0xFF8016D4) & 7)
+#else
+#define QX_SLOT(pos) ((void)(pos), 0)
+#endif
+int8_t qx_e[2][8][4], qx_p[2][8][4], qx_me[4];
+static volatile uint8_t qx_gen;                                   /* bumped on each change: the audio cache decodes again */
+volatile uint8_t ql_page2;                                        /* page 2 shown (dispatcher.c: Shift + < / >) */
+static int8_t *qx_ev(int pos) { return pos == 2 ? qx_me : qx_e[pos & 1][QX_SLOT(pos)]; }
+static uint32_t qx_shift(uint32_t inc, int e)
+{
+    if (e < 0) return inc >> -e;
+    uint64_t v = (uint64_t)inc << e;
+    return v > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)v;
+}
+static void ql_x(int pos, ql_lfo *L)                              /* decoded LFOs: the multiplier into inc, the polarity */
+{
+    const int8_t *e = qx_ev(pos);
+    for (int i = 0; i < 4; i++) {
+        if (L[i].wave >= 10) continue;                            /* pond: none */
+        L[i].inc = qx_shift(L[i].inc, e[i]);
+        L[i].xpol = pos == 2 ? 0 : qx_p[pos & 1][QX_SLOT(pos)][i];
+    }
+}
 static void ql_toggle_mute(int16_t *w, int i)
 {
     unsigned hi = ql_get(w, 120, 8);
@@ -406,7 +434,7 @@ static inline int ql_dest(const ql_lfo *o)  { return o->tgt < 12 ? o->tgt & 3 : 
  * field holds the polarity: FREE (and anything else) +-, GATE +, MONO - (both step exactly like FREE). Unipolar:
  * (v + 32767) / 2, negated for -, for the FX knob targets and the LFO-to-LFO targets alike. Pond (waves 10..13): its type
  * is the retrig flag (ql_pond.h), no polarity. */
-static inline int ql_pol(int pos, const ql_lfo *o) { return pos != 2 || o->wave >= 10 ? 0 : o->type == QT_GATE ? 1 : o->type == QT_MONO ? -1 : 0; }
+static inline int ql_pol(int pos, const ql_lfo *o) { return o->wave >= 10 ? 0 : pos != 2 ? o->xpol : o->type == QT_GATE ? 1 : o->type == QT_MONO ? -1 : 0; }
 static inline int16_t ql_polar(int16_t v, int pol)
 {
     if (!pol) return v;
@@ -469,21 +497,22 @@ static void ql_dec_all(const int16_t *w, ql_lfo *L) { for (int i = 0; i < 4; i++
 static void ql_dec_shared(const int16_t *w, int pos, ql_lfo *L)
 {
     int16_t src[4];
-    ql_dec_all(w, L);
+    ql_dec_all(w, L); ql_x(pos, L);
     for (int i = 0; i < 4; i++) src[i] = ql_shared(pos, &L[i]) ? sh_st[pos][i].val : disp_all[pos][i];
     ql_mod(L, src);
 }
 
 /* audio thread: the words decoded once per change (per page), not per voice / pass / block. has_mod: some LFO
  * targets another one (the copies then get ql_mod). Synced rates follow the tempo, so they are refreshed. */
-static struct { int16_t w[8]; uint8_t valid, has_mod, any_sync; ql_lfo L[4]; } qc[3];
+static struct { int16_t w[8]; uint8_t valid, has_mod, any_sync, gen, slot; ql_lfo L[4]; } qc[3];
 static const ql_lfo *ql_cached(const int16_t *w, int pos)
 {
-    int i, same = qc[pos].valid;
+    int i, slot = pos == 2 ? 0 : QX_SLOT(pos), same = qc[pos].valid && qc[pos].gen == qx_gen && qc[pos].slot == slot;
     for (i = 0; same && i < 8; i++) same = qc[pos].w[i] == w[i];
     if (!same) {
         for (i = 0; i < 8; i++) qc[pos].w[i] = w[i];
-        ql_dec_all(qc[pos].w, qc[pos].L);
+        qc[pos].gen = qx_gen; qc[pos].slot = (uint8_t)slot;
+        ql_dec_all(qc[pos].w, qc[pos].L); ql_x(pos, qc[pos].L);
         qc[pos].has_mod = qc[pos].any_sync = 0;
         for (i = 0; i < 4; i++) {
             if (ql_is_lfo(&qc[pos].L[i]) && qc[pos].L[i].tl != i && qc[pos].L[i].a128) qc[pos].has_mod = 1;
@@ -491,7 +520,7 @@ static const ql_lfo *ql_cached(const int16_t *w, int pos)
         }
         qc[pos].valid = 1;
     } else if (qc[pos].any_sync)
-        for (i = 0; i < 4; i++) if (qc[pos].L[i].sync) qc[pos].L[i].inc = ql_div_inc(qc[pos].L[i].rate);
+        for (i = 0; i < 4; i++) if (qc[pos].L[i].sync) qc[pos].L[i].inc = qx_shift(ql_div_inc(qc[pos].L[i].rate), qx_ev(pos)[i]);
     return qc[pos].L;
 }
 /* cached parameters, LFO-modulated into buf when needed; src: shared values, per-voice LFOs from v_st[v] (v >= 0) or
@@ -537,7 +566,7 @@ int ql_apply_synth(void *self, const int16_t *w, int pass)
         int sh = ql_shared(0, &L[i]), g = ql_group(&L[i]);
         int a128 = sh ? L[i].a128 : Lv[i].a128;
         if (!a128 || g == QL_FX || ql_is_lfo(&L[i])) continue;
-        int16_t mod = ql_out(sh ? sh_st[0][i].val : v_st[v][i].val, a128);
+        int16_t mod = ql_out(ql_polar(sh ? sh_st[0][i].val : v_st[v][i].val, ql_pol(0, &L[i])), a128);
         if (ql_p2(&L[i])) {                                       /* engine page 2: plugin engines only */
             if (pass == 0 && ENGINE_PLUGIN(((int16_t *)STAGE_PARAMS)[4])) {
                 int16_t *pw = (int16_t *)STAGE_PARAMS + 5 + ql_dest(&L[i]);
@@ -562,7 +591,7 @@ static int ql_drum(const int16_t *w, int pass)
     for (int i = 0; i < 4; i++) {
         int g = ql_group(&L[i]);
         if (!L[i].a128 || g == QL_FX || ql_is_lfo(&L[i]) || ql_p2(&L[i])) continue;   /* (no engine page 2 on drums) */
-        int16_t mod = ql_out(sh_st[1][i].val, L[i].a128);
+        int16_t mod = ql_out(ql_polar(sh_st[1][i].val, ql_pol(1, &L[i])), L[i].a128);
         int k = ql_dest(&L[i]);
         if (g == QL_SYNTH && pass == 3) { KNOB_RANGE_DRUM(k, &mod, engine, STAGE_PARAMS); applied = 1; }
         else if (g == QL_ENV && pass == 4) { FX_KNOB_MOD(&mod, DRUM_ENV_RANGE(k), FX_PARAM(k)); applied = 1; }
@@ -585,7 +614,7 @@ int ql_apply_fx(void *self, const int16_t *w, int pass)
     ql_advance_pos(pos, L);
     for (int i = 0; i < 4; i++) {
         if (ql_group(&L[i]) != QL_FX || ql_is_lfo(&L[i]) || !L[i].a128) continue;
-        int16_t mod = ql_out(sh_st[pos][i].val, L[i].a128);
+        int16_t mod = ql_out(ql_polar(sh_st[pos][i].val, ql_pol(pos, &L[i])), L[i].a128);
         int k = ql_dest(&L[i]);
         if (ql_p2(&L[i])) {                                       /* FX page 2: plugin FX only */
             if (!FX_PLUGIN(*FX_PARAM(4))) continue;
@@ -704,7 +733,7 @@ void ql_turn(int16_t *w, int pos, int knob, int delta, int shift)
             else { int p = clampq(ql_pol(2, &o) + st, -1, 1); o.type = (uint8_t)(p > 0 ? QT_GATE : p < 0 ? QT_MONO : QT_FREE); }   /* master: polarity - +- + */
             break;
     } else switch (knob) {
-        case 0: o.off = (uint8_t)wrapq(o.off + st, 8); break;
+        case 0: o.off = (uint8_t)wrapq(o.off + (o.wave >= 6 ? -st : st), 8);   /* Lorenz: rho = 28 - 2 x off, right = up */ break;
         case 1: o.smooth = (uint8_t)clampq(o.smooth + st, 0, 7); break;
         case 2: o.wave = (uint8_t)clampq(o.wave + st, 0, 7); break;
         default:
@@ -730,7 +759,6 @@ static void qline(void *r, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32
 
 static void ql_screen_init(void *scr) { (void)scr; }            /* no animated SVG nodes */
 
-#include "../screens/stroke_font.h"
 #define QT_OFF_X 30                                              /* Shift table columns (text top-left x) */
 #define QT_SMOOTH_X 104
 #define QT_WAVE_X 128
@@ -765,13 +793,75 @@ void ql_wave_glyph(void *r, int wave, int32_t x, int32_t y, const uint8_t *c)   
         px = nx; py = ny;
     }
 }
+/* stock font values (lower case; one text object per place, the string set when it changes, the colour each draw):
+ * main rows 0..15 (row x 4 + freq / amount / target / type), Shift table 16..27 (row x 3 + offset / smoothing / sync) */
+#define QL_TXT_SZ 14
+static uint32_t ql_tx[40][OP1_TEXT_SIZE / 4];             /* + page 2: 28..39 (row x 3 + multiplier / period / polarity) */
+static char ql_shown[40][12];
+static uint8_t ql_made[40];
+static void ql_t(void *r, int id, int32_t x, int32_t y, const char *t, const uint8_t *c)   /* x Q10, y = row centre Q10 */
+{
+    static const int32_t ident[9] = { 1024, 0, 0, 0, 1024, 0, 0, 0, 1024 };
+    char lc[12]; int n = 0;
+    for (; n < 11 && t[n]; n++) lc[n] = t[n] >= 'A' && t[n] <= 'Z' ? t[n] + 32 : t[n];
+    lc[n] = 0;
+    if (!ql_made[id]) { op1_text_ctor(ql_tx[id], x, (y >> 10) - 6, QL_TXT_SZ, c); ql_made[id] = 1; ql_shown[id][0] = 1; }
+    int same = 1;
+    for (int j = 0; j <= n; j++) if (ql_shown[id][j] != lc[j]) { same = 0; break; }
+    if (!same) { op1_text_set(ql_tx[id], lc); for (int j = 0; j <= n; j++) ql_shown[id][j] = lc[j]; }
+    uint8_t *k = op1_text_rgba(ql_tx[id]); for (int j = 0; j < 4; j++) k[j] = c[j];
+    op1_text_draw(ql_tx[id], r, ident);
+}
+#define QL_PG_X 276                                              /* page dots: above T4 (the screen's right quarter) */
+#define QL_PG_Y 141
+static void ql_page_dots(void *r)                                 /* Shift pages: dots above T4 (two crossing bars each) */
+{
+    for (int k = 0; k < 2; k++) {
+        int32_t dx = OP1_Q10(QL_PG_X + 8 * k), dy = OP1_Q10(QL_PG_Y);
+        const uint8_t *c = k == ql_page2 ? ql_white : ql_dim;
+        qline(r, dx - OP1_Q10(2), dy, dx + OP1_Q10(2), dy, OP1_Q10(3), c);
+        qline(r, dx, dy - OP1_Q10(2), dx, dy + OP1_Q10(2), OP1_Q10(3), c);
+    }
+}
+/* page 2's cycle: free: the period (s, m); synced: the division times the multiplier (1024/1 .. 1/128, t: triplet) */
+static void ql_cycle_text(char *t, const ql_lfo *o, int e)
+{
+    if (o->sync) {
+        int sh = ql_div_shift[o->rate] - e;                        /* cycle = 2^sh / 32 of a bar */
+        if (sh >= 5) { char *q = ql_num(t, 1 << (sh - 5)); *q++ = '/'; *q++ = '1'; *q = 0; }
+        else { t[0] = '1'; t[1] = '/'; ql_num(t + 2, 1 << (5 - sh)); }
+        if (o->rate == 5 || o->rate == 7 || o->rate == 9) { char *q = t; while (*q) q++; *q++ = 't'; *q = 0; }
+        return;
+    }
+    uint32_t inc = qx_shift(o->inc, e);
+    uint32_t ms = (uint32_t)((64ull * 1000 << 32) / 44100 / (inc ? inc : 1));   /* one cycle = 2^32 / inc blocks of 64 frames */
+    char *q;
+    if (ms < 10000) { q = ql_num(t, ms / 1000); *q++ = '.'; *q++ = (char)('0' + ms / 100 % 10); *q++ = 's'; *q = 0; }
+    else if (ms < 60000) { q = ql_num(t, ms / 1000); *q++ = 's'; *q = 0; }
+    else if (ms < 600000) { uint32_t sec = (ms + 500) / 1000; q = ql_num(t, sec / 60); *q++ = 'm'; *q++ = (char)('0' + sec % 60 / 10); *q++ = (char)('0' + sec % 10); *q = 0; }
+    else { q = ql_num(t, (ms + 30000) / 60000); *q++ = 'm'; *q = 0; }
+}
+/* page 2 turns (KeyHandler, Shift held): blue = multiplier, red = polarity (not the master's) of the selected LFO.
+ * -> 0 not page 2, 1 taken, 2 changed (the caller saves) */
+int ql_x_turn(const int16_t *w, int pos, int knob, int delta)
+{
+    if (!ql_page2 || ql_is_pond(w)) return 0;
+    int i = ql_sel[pos > 2 ? 0 : pos] & 3, st = ql_steps(knob, delta);
+    if (!st) return 1;
+    int8_t *v = knob == 0 ? &qx_ev(pos)[i] : knob == 3 && pos != 2 ? &qx_p[pos & 1][QX_SLOT(pos)][i] : 0;
+    if (!v) return 1;
+    int n = knob == 0 ? clampq(*v + st, -8, 2) : clampq(*v + st, -1, 1);
+    if (n == *v) return 1;
+    *v = (int8_t)n; qx_gen++;
+    return 2;
+}
 /* Shift held: one row per LFO: phase offset in degrees (blue), smoothing (green), waveform (white), sync (red).
  * The lane lines of the SVG are covered with black. */
 static void ql_table(void *r, const int16_t *w, int sel)
 {
     static const uint8_t black[4] = { 0, 0, 0, 0xFF };
     for (int i = 0; i < 4; i++) {
-        int32_t y = OP1_Q10(ql_lane_y[i]), ty = y - OP1_Q10(6);
+        int32_t y = OP1_Q10(ql_lane_y[i]);
         ql_lfo o; ql_dec(w, i, &o);
         char t[8];
         qline(r, OP1_Q10(QL_LANE_X0 - 1), y, OP1_Q10(QL_LANE_X1 + 1), y, 0x600, black);
@@ -781,11 +871,11 @@ static void ql_table(void *r, const int16_t *w, int sel)
         if (o.wave >= 6) { t[0] = 'R'; ql_num(t + 1, 28 - 2 * o.off); }   /* Lorenz: chaos rho */
         else ql_num(t, o.off * 45);
         const uint8_t *c0 = o.mute ? ql_dim : ql_col[0], *c1 = o.mute ? ql_dim : ql_col[1], *c2 = o.mute ? ql_dim : ql_col[2];
-        sf_text(r, OP1_Q10(QT_OFF_X), ty, OP1_Q10(2), t, 0x400, c0);
+        ql_t(r, 16 + 3 * i, OP1_Q10(QT_OFF_X), y, t, c0);
         ql_num(t, o.smooth);
-        sf_text(r, OP1_Q10(QT_SMOOTH_X), ty, OP1_Q10(2), t, 0x400, c1);
+        ql_t(r, 17 + 3 * i, OP1_Q10(QT_SMOOTH_X), y, t, c1);
         ql_wave_glyph(r, o.wave, OP1_Q10(QT_WAVE_X), y, c2);
-        sf_text(r, OP1_Q10(QT_SYNC_X), ty, OP1_Q10(2), o.mute ? "MUTE" : o.sync ? "SYNC" : "FREE", 0x400,
+        ql_t(r, 18 + 3 * i, OP1_Q10(QT_SYNC_X), y, o.mute ? "MUTE" : o.sync ? "SYNC" : "FREE",
                 o.mute ? ql_dim : o.sync ? ql_col[3] : ql_dim);
     }
 }
@@ -839,10 +929,11 @@ static void ql_screen_update(void *scr, int dt)
     int lfo_on = LFO_ON(pos);
     uint32_t b = blocks_q16(READ_CYCLES(), ph_cyc_all[pos]);
     if (lfo_on && b > (4u << 16)) ql_advance_pos(pos, Lm);       /* audio idle: advance here (LFO off: ticks centred) */
-    if (SHIFT_HELD()) { ql_table(r, w, sel); ml_off_overlay(r, pos); return; }
+    int pg2 = SHIFT_HELD() && ql_page2;                                  /* Shift held: table (page 1) or page 2 */
+    if (SHIFT_HELD() && !pg2) { ql_table(r, w, sel); ql_page_dots(r); ml_off_overlay(r, pos); return; }
     for (int i = 0; i < 4; i++) {
         const ql_lfo *o = &L[i];
-        int32_t y = OP1_Q10(ql_lane_y[i]), ty = y - OP1_Q10(6);
+        int32_t y = OP1_Q10(ql_lane_y[i]);
         int on = i == sel, muted = o->mute;                              /* muted: grey text, no span, tick at the centre, MUTE for the amount */
         const uint8_t *tc = muted ? ql_dim : on ? 0 : ql_lilac;
         /* amount span: centre +- |amount| (dim lane colour), output tick */
@@ -852,29 +943,39 @@ static void ql_screen_update(void *scr, int dt)
             uint8_t dc[4];
             for (int k = 0; k < 3; k++) dc[k] = (uint8_t)(ql_col[i][k] * 3 / 8);
             dc[3] = 0xFF;
-            const int side = ql_pol(pos, o) * (Lm[i].a128 < 0 ? -1 : 1);   /* master unipolar: one side of the set value */
+            const int side = ql_pol(pos, &Lm[i]) * (Lm[i].a128 < 0 ? -1 : 1);   /* master unipolar: one side of the set value */
             qline(r, OP1_Q10(QL_LANE_MID) - (side > 0 ? 0 : span), y, OP1_Q10(QL_LANE_MID) + (side < 0 ? 0 : span), y, QL_SPAN_W, dc);
         }
-        int16_t out = lfo_on && !muted ? ql_out(ql_polar(ql_shared(pos, o) ? sh_st[pos][i].val : disp_all[pos][i], ql_pol(pos, o)), Lm[i].a128) : 0;
+        int16_t out = lfo_on && !muted ? ql_out(ql_polar(ql_shared(pos, o) ? sh_st[pos][i].val : disp_all[pos][i], ql_pol(pos, &Lm[i])), Lm[i].a128) : 0;
         int32_t x = OP1_Q10(QL_LANE_MID) + (int32_t)(((int64_t)out * OP1_Q10(QL_LANE_HALF)) >> 15);
         qline(r, x, y - OP1_Q10(QL_TICK_H), x, y + OP1_Q10(QL_TICK_H), 0x800, ql_col[i]);
         if (on) qline(r, OP1_Q10(QL_DOT_X - 7), y + OP1_Q10(10), OP1_Q10(QL_DOT_X + 7), y + OP1_Q10(10), 0x600, ql_col[i]);
+        char t[12];
+        if (pg2) {                                                       /* page 2: multiplier, resulting cycle, polarity */
+            int e = qx_ev(pos)[i];
+            if (e < 0) { t[0] = '/'; ql_num(t + 1, 1 << -e); } else { t[0] = 'x'; ql_num(t + 1, 1 << e); }
+            ql_t(r, 28 + 3 * i, OP1_Q10(QL_FREQ_X), y, t, tc ? tc : ql_col[0]);
+            ql_cycle_text(t, o, e);
+            ql_t(r, 29 + 3 * i, OP1_Q10(QL_AMT_X), y, t, muted ? ql_dim : ql_lilac);
+            if (pos != 2) { static const char *const pn[3] = { "-", "+-", "+" };
+                            ql_t(r, 30 + 3 * i, OP1_Q10(QL_TYPE_X), y, pn[ql_pol(pos, &Lm[i]) + 1], tc ? tc : ql_col[3]); }
+            continue;
+        }
         /* frequency / division, amount % */
-        char t[8];
         if (o->sync) { const char *n = ql_div_name[o->rate]; int k = 0; while ((t[k] = n[k])) k++; }
         else ql_hz_text(t, o->inc);
-        sf_text(r, OP1_Q10(QL_FREQ_X), ty, OP1_Q10(2), t, 0x400, tc ? tc : ql_col[0]);
+        ql_t(r, 4 * i, OP1_Q10(QL_FREQ_X), y, t, tc ? tc : ql_col[0]);
         int pc = o->amt * 100 / 31; char *p = t;
         if (pc < 0) { *p++ = '-'; pc = -pc; }
         ql_num(p, pc);
         if (muted) { t[0] = 'M'; t[1] = 'U'; t[2] = 'T'; t[3] = 'E'; t[4] = 0; }
-        sf_text(r, OP1_Q10(QL_AMT_X), ty, OP1_Q10(2), t, 0x400, tc ? tc : ql_col[1]);
+        ql_t(r, 4 * i + 1, OP1_Q10(QL_AMT_X), y, t, tc ? tc : ql_col[1]);
         /* target: glyph + dot in the knob / stage colour; LFO targets: F / A / O + dot in the target LFO's colour */
         int dcol = ql_dest(o);
         if (ql_is_lfo(o)) {
             static const char *const kp[3] = { "F", "A", "O" };
             dcol = (o->tgt - 12) / 3;
-            sf_text(r, OP1_Q10(QL_GLYPH_X + 2), ty, OP1_Q10(2), kp[(o->tgt - 12) % 3], 0x400, tc ? tc : ql_white);
+            ql_t(r, 4 * i + 2, OP1_Q10(QL_GLYPH_X + 2), y, kp[(o->tgt - 12) % 3], tc ? tc : ql_white);
         } else ql_glyph(r, pos, ql_group(o), OP1_Q10(QL_GLYPH_X), y, tc ? tc : ql_white);
         int32_t dx = OP1_Q10(QL_TDOT_X);                                 /* dot: two crossing bars (no zero-length lines) */
         if (ql_p2(o)) {                                                  /* page 2: two dots above each other ( : ) */
@@ -888,8 +989,9 @@ static void ql_screen_update(void *scr, int dt)
             qline(r, dx, y - OP1_Q10(3), dx, y + OP1_Q10(3), OP1_Q10(4), ql_col[dcol]);
         }
         { static const char *const pn[3] = { "-", "+-", "+" };   /* master: the polarity where a sound's LFO has its type */
-          sf_text(r, OP1_Q10(QL_TYPE_X), ty, OP1_Q10(2), pos == 2 ? pn[ql_pol(2, o) + 1] : ql_type_name[o->type], 0x400, tc ? tc : ql_col[3]); }
+          ql_t(r, 4 * i + 3, OP1_Q10(QL_TYPE_X), y, pos == 2 ? pn[ql_pol(2, o) + 1] : ql_type_name[o->type], tc ? tc : ql_col[3]); }
     }
+    if (pg2) ql_page_dots(r);
     ml_off_overlay(r, pos);
 }
 
@@ -898,3 +1000,31 @@ const op1_screen_t SCREEN_quadlfo = { ql_screen_init, ql_screen_update };
 #include "ql_pond.h"                                       /* the pond LFO (docs/64): words, DSP, controls, screen */
 #include "ql_tilt.h"                                       /* the tilt LFO (One-To-Many TILT): storage, apply, controls, screen */
 #include "ql_master.h"                                     /* the master LFO: page 2 of this code */
+
+#ifndef OP1_HOST
+/* page 2 in the patch JSON: "op1r_qlfo": {"e": [4], "p": [4]} (KeyHandler; dispatcher.c then marks the patch changed) */
+void qx_save(int pos, int slot)
+{
+    op1_patch_wait();
+    void *json = (uint8_t *)TJ_PATCH(pos & 1, slot) + 4, *o = TJ_KEY(json, "op1r_qlfo");
+    void *ae = TJ_KEY(o, "e"), *ap = TJ_KEY(o, "p");
+    uint32_t tmp[4];
+    for (unsigned k = 0; k < 4; k++) {
+        TJ_FROM_INT(tmp, qx_e[pos & 1][slot & 7][k]); TJ_ASSIGN(TJ_IDX(ae, k), tmp); TJ_DTOR(tmp, 2);
+        TJ_FROM_INT(tmp, qx_p[pos & 1][slot & 7][k]); TJ_ASSIGN(TJ_IDX(ap, k), tmp); TJ_DTOR(tmp, 2);
+    }
+}
+void qx_slot_loaded(int drum, int slot, const void *op)          /* drumplus/dp_core.c dp_keep_op1r: a patch parsed into a slot */
+{
+    int8_t *e = qx_e[drum & 1][slot & 7], *p = qx_p[drum & 1][slot & 7];
+    for (int k = 0; k < 4; k++) e[k] = p[k] = 0;                 /* none: x1, +- */
+    if (op && tj_type(op) == 7) {
+        const void *ae = TJ_CGET(op, "e"), *ap = TJ_CGET(op, "p");
+        for (unsigned k = 0; k < 4; k++) {
+            if (ae && tj_type(ae) == 6 && k < TJ_SIZE(ae)) { const void *v = TJ_IDX((void *)ae, k); if (tj_type(v) == 1) e[k] = (int8_t)clampq(*(const int32_t *)v, -8, 2); }
+            if (ap && tj_type(ap) == 6 && k < TJ_SIZE(ap)) { const void *v = TJ_IDX((void *)ap, k); if (tj_type(v) == 1) p[k] = (int8_t)clampq(*(const int32_t *)v, -1, 1); }
+        }
+    }
+    qx_gen++;
+}
+#endif

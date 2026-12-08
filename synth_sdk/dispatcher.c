@@ -329,6 +329,9 @@ extern const op1_screen_t SCREEN_pondlfo;
 extern int  ql_is_pond(const int16_t *w);
 extern void ql_press(int pos, int knob);
 extern void ql_turn(int16_t *w, int pos, int knob, int delta, int shift);
+extern int ql_x_turn(const int16_t *w, int pos, int knob, int delta);   /* page 2 (lfo/quadlfo.c) */
+extern volatile uint8_t ql_page2;
+extern void qx_save(int pos, int slot);
 extern const op1_screen_t SCREEN_quadlfo;
 extern const op1_screen_t SCREEN_tiltlfo;                          /* tilt LFO (lfo/ql_tilt.h) */
 extern int  ql_is_tilt(const int16_t *w), ql_is_esc(const int16_t *w);   /* esc: tilt or twist */
@@ -1360,6 +1363,10 @@ void key_event_hook(int code, int pressed)
             }
             if (pressed) { swallowed[code] = 1; return; }
         }
+        if (ml_view == 1 && CUR_MODE_ID == 0x0D && !ml_type_shown() && (code == 0x24 || code == 0x25) && *(volatile uint8_t *)0x01DD7F78) {
+            if (pressed) ql_page2 = !ql_page2;          /* two pages: < and > both wrap */              /* master quad: Shift + < / > = page 1 / 2 */
+            swallowed[code] = 1; return;
+        }
         if (ml_view && CUR_MODE_ID == 0x0D && code >= 0x3B && code <= 0x3E) {   /* master LFO: press selects LFO 1..4 */
             if (pressed) ml_press(press_knob[code - 0x3B]);
             if (pressed) { swallowed[code] = 1; return; }
@@ -1409,6 +1416,11 @@ void key_event_hook(int code, int pressed)
         }
     }
     if (sb_key(custom_engine_page(), code, pressed) && pressed) { swallowed[code] = 1; return; }     /* engine sample browser (screens/sbrowse.c) */
+    if ((code == 0x24 || code == 0x25) && *(volatile uint8_t *)0x01DD7F78 && quad_lfo_page()
+        && SCREEN_TABLE[MIDI_LFO_SCREEN_ID] == (void *)ql_scr) {   /* quad LFO: Shift + < / > = Shift view table / page 2 */
+        if (pressed) ql_page2 = !ql_page2;          /* two pages: < and > both wrap */
+        swallowed[code] = 1; return;
+    }
     if (code >= 0x3B && code <= 0x3E && quad_lfo_page()) {      /* quad LFO: press selects LFO 1..4 */
         {   int pos = lfo_page_pos(), slot = lfo_page_slot(pos);
             const int16_t *w = lfo_words(pos, slot);
@@ -1535,6 +1547,7 @@ void knob_event_hook(int knob, int16_t *delta)
     { extern void cc_fb_knob(int, int); cc_fb_knob(knob, *delta); }   /* CC feedback (midi/ccmap.c) */
     { extern void in_screen_sync(void); extern int in_knob(int, int); in_screen_sync(); if (in_knob(knob, *delta)) return; }   /* input engine tuner: gain */
     if (knob >= 0 && knob < 4 && se_is_open()) { se_knob(knob, *delta); return; }   /* sample editor */
+    { extern int tool_knob(int, int); if (tool_knob(knob, *delta)) return; }   /* tool plugins' encoders (screens/overlay.c) */
     { extern int fg_knob(int, int); if (fg_knob(knob, *delta)) return; }   /* FX / instrument list: white = group (screens/fxgroups.c) */
     { extern int fg_blue_turn(int, int); if (fg_blue_turn(knob, *delta)) return; }   /* type lists: blue a row a click (screens/fxgroups.c) */
     if (dpu_knob(knob, *delta)) return;                          /* drum+ pages (pitch / volume: stock) */
@@ -1582,6 +1595,11 @@ void knob_event_hook(int knob, int16_t *delta)
                 tl_save(pos, lfo_page_slot(pos)); PATCH_SET_LFO(PATCH_OBJ(pos, lfo_page_slot(pos)), w);
             }
             return;
+        }
+        if (*(volatile uint8_t *)0x01DD7F78) {                   /* Shift page 2: multiplier / polarity, in the patch JSON */
+            int x = ql_x_turn(w, pos, knob, *delta);
+            if (x == 2) { qx_save(pos, lfo_page_slot(pos)); PATCH_SET_LFO(PATCH_OBJ(pos, lfo_page_slot(pos)), w); }
+            if (x) return;
         }
         int16_t before[8];
         for (int i = 0; i < 8; i++) before[i] = w[i];

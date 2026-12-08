@@ -47,16 +47,17 @@ static char node_id[8][16]; static int32_t node_m[8][9]; static int nnodes;
 static struct { int32_t x0, y0, x1, y1, w; uint8_t c[4]; } lines[MAXL]; static int nlines;
 void *host_find_node(void *s, const char *id) { (void)s; snprintf(node_id[nnodes], 16, "%s", id); return (void *)(intptr_t)(++nnodes); }
 void host_node_set_transform(void *n, const int32_t *m) { memcpy(node_m[(intptr_t)n - 1], m, 36); }
-void host_screen_draw(void *s, int dt) { (void)s; (void)dt; nlines = 0; }
+typedef struct { int32_t x, y, size; uint8_t c[4]; char s[32]; } htext_t;   /* stock font stand-in (pond screen) */
+static htext_t *texts[64]; static int ntexts;
+void host_screen_draw(void *s, int dt) { (void)s; (void)dt; nlines = 0; ntexts = 0; }
 void *host_raster(void) { return &nlines; }
 void host_dim_all(void *r);
 void host_raster_line(void *r, const void *a, const void *b, int32_t w, const uint8_t *c)
 { (void)r; const op1_pt *p = a, *q = b; if (nlines < MAXL) { lines[nlines].x0 = p->x; lines[nlines].y0 = p->y; lines[nlines].x1 = q->x; lines[nlines].y1 = q->y; lines[nlines].w = w; memcpy(lines[nlines].c, c, 4); nlines++; } }
 
-typedef struct { int32_t x, y, size; uint8_t c[4]; char s[32]; } htext_t;   /* stock font stand-in (pond screen) */
-static htext_t *texts[64]; static int ntexts;
 void *host_text_ctor(void *o, int32_t x, int32_t y, int32_t z, const uint8_t *c) { htext_t *t = o; t->x = x; t->y = y; t->size = z; memcpy(t->c, c, 4); t->s[0] = 0; return o; }
 void host_text_set(void *t, const char *s) { snprintf(((htext_t *)t)->s, 32, "%s", s); }
+uint8_t *host_text_rgba(void *t) { return ((htext_t *)t)->c; }
 void host_text_draw(void *t, void *r, const int32_t *m) { (void)r; (void)m; if (ntexts < 64) texts[ntexts++] = t; }
 
 int host_lfo_range_ok(int type, int i, const int16_t *v) { (void)type; (void)i; return *v >= 0 && *v <= 0x3FFF; }   /* stand-in: midi ranges */
@@ -683,6 +684,23 @@ int main(int argc, char **argv)
         CHECK(a && b2 && v_st[2][2].val == 0 && v_st[2][3].val == 0, "muted voice LFOs stay at 0, the others move");
     }
 
+    {   /* page 2: multiplier into the rate, polarity on the output */
+        int16_t w[8] = { fq(31,0,0,0,0), fq(31,0,0,0,0), fq(4,0,1,0,0), fq(31,0,0,0,0), ct(QT_FREE, 0, 31), ct(QT_FREE, 1, 31), ct(QT_FREE, 2, 31), ct(QT_FREE, 3, 31) };
+        pk(w); host_pos = 0;
+        uint32_t i0 = ql_cached(w, 0)[0].inc, s0 = ql_cached(w, 0)[2].inc;
+        qx_e[0][0][0] = -8; qx_e[0][0][2] = 2; qx_p[0][0][1] = 1; qx_p[0][0][3] = -1; qx_gen++;
+        const ql_lfo *L = ql_cached(w, 0);
+        CHECK(L[0].inc == i0 >> 8 && L[2].inc == s0 << 2 && L[1].xpol == 1 && L[3].xpol == -1, "page 2: /256, x4 (synced), + / - polarity");
+        int lo1 = 32767, hi3 = -32768;
+        for (int k = 0; k < 2000; k++) { blocks(1, w, 0);
+            int16_t m1 = ql_out(ql_polar(sh_st[0][1].val, ql_pol(0, &L[1])), 127), m3 = ql_out(ql_polar(sh_st[0][3].val, ql_pol(0, &L[3])), 127);
+            if (m1 < lo1) lo1 = m1; if (m3 > hi3) hi3 = m3; }
+        CHECK(lo1 >= 0 && hi3 <= 0, "page 2: + stays >= 0 (%d), - stays <= 0 (%d)", lo1, hi3);
+        char t[12]; ql_lfo o = L[0]; o.inc = i0; ql_cycle_text(t, &o, -8);
+        printf("page 2: 1 Hz / 256 -> %s, 1/4 x4 -> ", t); o = L[2]; ql_cycle_text(t, &o, 2); printf("%s, 4/1 / 256 -> ", t);
+        o.rate = 0; ql_cycle_text(t, &o, -8); printf("%s\n", t);
+        memset(qx_e, 0, sizeof qx_e); memset(qx_p, 0, sizeof qx_p); qx_gen++;
+    }
     tilt_checks();
     if (!render) { printf(fails ? "%d FAILED\n" : "OK: all quad LFO checks pass\n", fails); return fails != 0; }
 
@@ -718,6 +736,16 @@ int main(int argc, char **argv)
         host_shift = !strncmp(st[k].label, "SHIFT", 5);
         ql_screen_update(0, 16);
         frame_json(st[k].label);
+    }
+    {   /* page 2 frames */
+        memcpy(host_lfo_words, st[1].w, 16); pk(host_lfo_words); host_pos = 0; ql_sel[0] = 1; host_shift = 1;
+        static const int8_t e[4] = { -8, 0, 2, -3 }, pp[4] = { 0, 1, 0, -1 };
+        for (int i = 0; i < 4; i++) { qx_e[0][0][i] = e[i]; qx_p[0][0][i] = pp[i]; }
+        qx_gen++; ql_page2 = 1;
+        for (int b = 0; b < 60; b++) { host_cycles += cpb; ql_apply_synth(host_lfo_obj[0], host_lfo_words, 0); ql_apply_fx(0, host_lfo_words, 2); }
+        ql_screen_update(0, 16); frame_json("SHIFT PAGE 2 (Shift + >): blue /256 x1 x4 /8, red polarity +- + +- -; LFO2 selected");
+        ql_page2 = 0; memset(qx_e, 0, sizeof qx_e); memset(qx_p, 0, sizeof qx_p); qx_gen++;
+        ql_screen_update(0, 16); frame_json("SHIFT PAGE 1 (Shift + <): the table with the page dots"); host_shift = 0;
     }
     {   /* pond LFO frames */
         struct { const char *label; int chaos, sel, shift; } ps[] = {

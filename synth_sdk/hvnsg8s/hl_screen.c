@@ -27,8 +27,10 @@
 static const uint8_t C_WHITE[4] = { 0xFF, 0xFF, 0xFF, 0xFF }, C_BLUE[4] = { 0x69, 0x8E, 0xFF, 0xFF },
     C_GREEN[4] = { 0x00, 0xED, 0x95, 0xFF }, C_LGREY[4] = { 0xB0, 0xB0, 0xBC, 0xFF }, C_ORANGE[4] = { 0xFF, 0x5B, 0x37, 0xFF },
     C_GREY[4] = { 0x73, 0x74, 0x7F, 0xFF }, C_LEAK[4] = { 0x36, 0x4B, 0x92, 0xFF },
-    D_BLUE[4] = { 0x2A, 0x37, 0x60, 0xFF }, D_GREEN[4] = { 0x0B, 0x5A, 0x3D, 0xFF }, D_LGREY[4] = { 0x48, 0x48, 0x4F, 0xFF },
-    D_ORANGE[4] = { 0x6A, 0x2A, 0x1E, 0xFF }, D_LEAK[4] = { 0x15, 0x1C, 0x38, 0xFF };   /* STEP's other segments */
+    C_NOW[4] = { 0x8C, 0x8C, 0x96, 0xFF },   /* the playing step's line, 55 % white (0.44, Tim: the dot is the main feedback) */
+    D_BLUE[4] = { 0x44, 0x5C, 0xA6, 0xFF }, D_GREEN[4] = { 0x00, 0x9A, 0x61, 0xFF }, D_LGREY[4] = { 0x72, 0x72, 0x7A, 0xFF },
+    D_ORANGE[4] = { 0xA6, 0x3B, 0x24, 0xFF },   /* the dims: 65 % of the brights (0.43, Tim's pick from 0.42's trial) */
+    W_DIM[4] = { 0x2A, 0x37, 0x60, 0xFF }, D_LEAK[4] = { 0x15, 0x1C, 0x38, 0xFF };   /* STEP's other segments */
 static const uint8_t *const BRIGHT[4] = { C_BLUE, C_GREEN, C_LGREY, C_ORANGE };
 /* destination 2's playhead (0.18): quad's lilac, a pale blue-grey, where it is over black; black over the blues (0.19) */
 static const uint8_t C_LILAC[4] = { 0xAE, 0xB1, 0xDC, 0xFF };
@@ -232,7 +234,7 @@ static void window(void *r, const hl_cfg *cf, int which, const hl_steps *st, con
         if (end || cut || src != src0 || rowq(f) != rowq(f0) || rowq(l) != rowq(l0)) {
             const segv *v0 = &sv[rs];
             if (f0 != -1 && !v0->off) {
-                const uint8_t *lit = v0->dim ? D_BLUE : C_BLUE, *dark = v0->dim ? D_LEAK : C_LEAK;
+                const uint8_t *lit = v0->dim ? W_DIM : C_BLUE, *dark = v0->dim ? D_LEAK : C_LEAK;
                 fill(r, pa, px, v0->z, v0->z + v0->o, dark); fill(r, pa, px, v0->z, f0, dark); fill(r, pa, px, v0->z + v0->o, l0, lit);
             }
             pa = cut ? px + wide : px; f0 = f; l0 = l; src0 = src; rs = cs;
@@ -490,7 +492,7 @@ static void screen_update(void *scr, int dt)
     }
     {   /* the step lines (0.27, Tim): one line a segment, the steps it ties joined, a gap where the next one starts (the
          * pattern's starts on the grid as the window has them: step g starts one when bit (g - rotate) is set); the
-         * playing step white over it; in STEP the selected segment's line blue instead */
+         * playing step's line over it (C_NOW, 0.44); in STEP the selected segment's line blue instead */
         const int32_t su = OP1_Q10(WX1 - WX0) / len;
         const int m = len - 1;
 #define STARTS(g) ((bits >> (((g) - rot) & m)) & 1)
@@ -504,7 +506,7 @@ static void screen_update(void *scr, int dt)
         }
         if (!step && u->step < len) {
             const int i = u->step, gap = i + 1 >= len || STARTS(i + 1);
-            sq_linemin(r, OP1_Q10(WX0) + i * su, UL_Y, OP1_Q10(WX0) + (i + 1) * su - (gap ? OP1_Q10(1) : 0), UL_Y, 2048, C_WHITE, 2);
+            sq_linemin(r, OP1_Q10(WX0) + i * su, UL_Y, OP1_Q10(WX0) + (i + 1) * su - (gap ? OP1_Q10(1) : 0), UL_Y, 2048, C_NOW, 2);
         }
 #undef STARTS
     }

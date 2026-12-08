@@ -42,5 +42,14 @@ int main(void)
     assert(sc_down(62, 1) == 62 && sc_up(62) == 62);
     for (int n = 0; n < 128; n++) assert(held[n] == -2 && !ocnt[n] && !mcnt[n]);
     printf("ok\n");
+    {   /* a key up with another note than its down (octave moved while held) leaves counts: that note's own key would
+         * never release again; sc_reset (the firmware: VoiceCtl holds nothing) clears them */
+        sc_type = 12; sc_root = 0; sc_mode = SC_WHITE;
+        int n0 = 48; while (sc_map(n0) == n0 || sc_map(n0) < 0) n0++;   /* a key that plays another note */
+        int m = sc_down(n0, 1); sc_up(n0 + 12);                  /* up at octave +1: n0's mapping left open */
+        sc_down(m, 0); assert(sc_up(m) == -1);                   /* the played note's own key: up swallowed (the bug) */
+        sc_reset();
+        assert(sc_down(n0, 1) == m && sc_up(n0) == m && sc_down(m, 0) == m && sc_up(m) == m);
+    }
     return 0;
 }

@@ -513,6 +513,23 @@ typedef struct {
     int  (*draw)(void *raster);                       /* GUI thread; 0 = done */
 } op1_tool_t;
 #define OP1_TOOL_MAX 4
+/* tool extension (op1r 82, docs/94): a tool's encoder turns (after op1r's own pages, before the stock), an audio
+ * block (audio thread, every 64 samples after the master FX capture, before the metronome: out L / R 0xFF800D34 /
+ * 0xFF800DB4 hold tape + live) and a draw over the tape screen (GUI thread, after the stock draw and the markers).
+ * Register from the tool's service; any member may be 0. */
+typedef struct {
+    int  (*knob)(int knob, int delta);                /* 0..3 blue..red, 1024 per detent; 1 = consumed */
+    void (*block)(void);
+    void (*tape_draw)(void *raster);
+} op1_tool_x_t;
+int  op1_tool_x_add(const op1_tool_x_t *x);           /* 0 = added */
+/* tape services (tape/tapesvc.c, as kennel's): samples; R246's tape only (STEFAN: op1_tape_stefan() = 1) */
+int  op1_tape_stefan(void);
+int  op1_tape_loop_get(int *on, int32_t *in, int32_t *out);   /* -> on */
+int  op1_tape_pos_set(int32_t samples);               /* R246's locate; 0 / -1 */
+int  op1_tape_transport(void);                        /* 0 stopped, 1 playing, 2 recording */
+void op1_toast(const char *text);                     /* a short note over the tape page (main loop / key thread) */
+void *op1_big_alloc(uint32_t size);                   /* zeroed, never freed, heap 1 (heap 0 is fragmented); 0 = none */
 void op1_overlay(const op1_tool_t *t);                /* any thread */
 int  op1_tool_add(const op1_tool_t *t);               /* a seq plugin's key (all keys, first) + main-loop hooks; 0 = added */
 int  op1_harmony_context(int32_t out[4]);             /* Scale mode: root, mask (bit n = semitone n), on, 0; -> on */

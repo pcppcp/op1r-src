@@ -88,6 +88,9 @@ void ci_metro_render(void)
     *(volatile uint8_t *)0x018B621D = 1;                            /* test builds (op1emu has no jack): headphones */
 #endif
     { extern void fr_capture(void); fr_capture(); }               /* master FX source: instrument part (docs/54) */
+#ifndef OP1_HOST
+    { extern void tool_block(void); tool_block(); }               /* tool plugins' audio block (screens/overlay.c; e.g. Chop And Punch) */
+#endif
     pu_block();                                                   /* punch: marker crossings (audio thread) */
 #ifndef OP1_HOST
     { extern void kn_ext_tick(void); kn_ext_tick(); }             /* Heaven's Gates: its clock (hvnsg8s/hl_glue.c) */

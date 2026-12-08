@@ -374,11 +374,12 @@ static void event(int id, int32_t arg)
 static const uint8_t white[4] = { 0xFF, 0xFF, 0xFF, 0xFF }, blue[4] = { 0x69, 0x8E, 0xFF, 0xFF },
     green[4] = { 0x00, 0xED, 0x95, 0xFF }, grey[4] = { 0x65, 0x65, 0x79, 0xFF },
     lgrey[4] = { 0xB0, 0xB0, 0xBC, 0xFF }, orange[4] = { 0xFF, 0x5B, 0x37, 0xFF },
-    /* dim: HEAVEN'S GATES' unlit colours */
-    d_blue[4] = { 0x2A, 0x37, 0x60, 0xFF }, d_green[4] = { 0x0B, 0x5A, 0x3D, 0xFF }, d_lgrey[4] = { 0x48, 0x48, 0x4F, 0xFF },
-    d_orange[4] = { 0x6A, 0x2A, 0x1E, 0xFF },
-    /* ERASE while erasing (0.25): Tim's GIF's colours, the letters at rest about 58 % of full, the lit one 80 % */
-    er_g[4] = { 0x06, 0x8A, 0x54, 0xFF }, er_g_lit[4] = { 0x18, 0xBF, 0x78, 0xFF },   /* (0.30: green letters only) */
+    /* dim: 65 % of the bright colour (0.41; Tim on Heaven's Gates 0.43: the old ~40 % ones were too dark to read) */
+    d_blue[4] = { 0x44, 0x5C, 0xA6, 0xFF }, d_green[4] = { 0x00, 0x9A, 0x61, 0xFF }, d_lgrey[4] = { 0x72, 0x72, 0x7A, 0xFF },
+    d_orange[4] = { 0xA6, 0x3B, 0x24, 0xFF },
+    /* ERASE while erasing (0.25, Tim's GIF): the letters at rest in the dim, the lit one full (0.41, Tim: the dim
+     * stays consistent; 0.40's 58 % rest was darker than the new dim) */
+    er_g[4] = { 0x00, 0x9A, 0x61, 0xFF }, er_g_lit[4] = { 0x00, 0xED, 0x95, 0xFF },   /* (0.30: green letters only) */
     /* the quiet layer (the panel shows dark colours brighter than they read here) */
     ghost[4] = { 0x24, 0x24, 0x2A, 0xFF }, muted_c[4] = { 0x50, 0x50, 0x58, 0xFF };
 /* the grid is grey and fades with its amount: from GRID_MIN at 0 % (shown only on the quantize page) to GRID_MAX at
