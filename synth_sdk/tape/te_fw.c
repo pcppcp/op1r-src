@@ -153,7 +153,7 @@ static const op1_tool_t note_tool = { 0, 0, note_draw };
 static void say(const char *s) { note = s; note_t = now(); op1_overlay(&note_tool); }
 void op1_toast(const char *text)                                 /* kennel's toast (chopunch/): the same note, lower case */
 {
-    static char t[48]; int i = 0;
+    static char tb[2][48]; static uint8_t k; char *t = tb[k ^= 1]; int i = 0;   /* (two buffers: the drawn text is cached by pointer) */
     for (; i < 47 && text[i]; i++) t[i] = text[i] >= 'A' && text[i] <= 'Z' ? (char)(text[i] + 32) : text[i];
     t[i] = 0; say(t);
 }

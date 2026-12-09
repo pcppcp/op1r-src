@@ -189,6 +189,7 @@ static void fx_sanitize(void);
 static void fx_render_stereo_(void *self, int16_t *l, int16_t *r, const int16_t *params);
 void fx_render_stereo(void *self, int16_t *l, int16_t *r, const int16_t *params)
 {
+    { extern const int16_t *scn_mfx_audio(const int16_t *); params = scn_mfx_audio(params); }   /* scenes: a shown scene */
     uint32_t t0 = op1_cycles();
     fr_route(fx_render_stereo_, self, l, r, params);   /* source master / instrument */
     sm_cy[SMC_FX] += op1_cycles() - t0;
@@ -237,7 +238,11 @@ static void fx_sanitize(void)
 void *read_fx_param_safe(int slot, int pos)
 {
     fx_sanitize();
-    return ((void *(*)(int, int))0x01A28DA0)(slot, pos);
+    void *v = ((void *(*)(int, int))0x01A28DA0)(slot, pos);
+    extern volatile uint8_t gs_drawing; extern void scn_fx_vec(void *);
+    extern volatile uint8_t scn_mfx_swap;
+    if ((pos == 2 || pos == 3) && (gs_drawing || scn_mfx_swap)) scn_fx_vec(v);   /* (plugin FX screens update outside gs_drawing: the swap window) */   /* (the master FX screen reads it with position 3) */                   /* M1 / M2 held in the mixer: the scene's values, shown only */
+    return v;
 }
 
 static void fx_render_(void *self, int16_t *buf, const int16_t *params);
@@ -628,6 +633,17 @@ static uint32_t *fx_scr[MAX_ENG];
 #define fx_vt(e) (fx_scr[e] + 32)
 static uint8_t  fx_ready[MAX_ENG];
 
+static void fx_scr_update(void *self, int dt)          /* a plugin FX screen; while M1 / M2 is held in the mixer it draws
+                                                        * the scene's master FX values (screens/scenes.c) */
+{
+    for (int e = 1; e < op1_fx_count && e < MAX_ENG; e++) if (self == (void *)fx_scr[e] && op1_fx_screens[e]) {
+        extern int scn_mfx_swap_begin(void); extern void scn_mfx_swap_end(void);
+        const int sw = op1_fx_screen_pos() == OP1_FX_MASTER && scn_mfx_swap_begin();
+        op1_fx_screens[e]->update(self, dt);
+        if (sw) scn_mfx_swap_end();
+        return;
+    }
+}
 static void fx_screens_ctor(void)
 {
     for (int e = 1; e < op1_fx_count && e < MAX_ENG; e++) {
@@ -637,7 +653,7 @@ static void fx_screens_ctor(void)
         SCREEN_CTOR(fx_scr[e], FILTER_SCREEN_ID, op1_fx_svgs[e]);
         SCREEN_TABLE[FILTER_SCREEN_ID] = saved;
         for (int i = 0; i < 10; i++) fx_vt(e)[i] = ITER_SCREEN_VT[i];     /* is_visible: id == 0x0B */
-        fx_vt(e)[3 * 2 + 1] = (uint32_t)sc->update;
+        fx_vt(e)[3 * 2 + 1] = (uint32_t)fx_scr_update;                   /* (sc->update, scenes around it) */
         fx_vt(e)[4 * 2 + 1] = (uint32_t)sc->init;
         fx_scr[e][3] = (uint32_t)fx_vt(e);
     }
@@ -976,6 +992,7 @@ void screens_load_hook(void *table)
         if (fr_scr[0] && mixov_screen) { SCREEN_fxroute.init(fr_scr); fr_ready = 1; }
     }
     ml_load();                                                   /* master LFO: saved state (default: off, amounts 0) */
+    { extern void scn_load(void); scn_load(); }                  /* scenes (screens/scenes.c, docs/95) */
     if (fr_ready && mlq_scr[2] && mlp_scr[2] && mll_scr[2]) {
         mlq_scr[0] = (uint32_t)SVG_LOAD((void *)mlq_scr[2]);
         mlp_scr[0] = (uint32_t)SVG_LOAD((void *)mlp_scr[2]);
@@ -1238,6 +1255,7 @@ void key_event_hook(int code, int pressed)
         if (pressed && fg_list_open() && list_key) { swallowed[code] = 1; KEY_DISPATCH(list_key, 1); KEY_DISPATCH(list_key, 0); return; } }
     if (du_prompt_key(code, pressed)) return;                    /* dev update prompt: T1 restart / T2 cancel */
     if (pressed) { extern void tfs_state_flush(void); tfs_state_flush(); }   /* FREE tracks saved first: its screen consumes keys */
+    { extern int scn_key_early(int, int); if (scn_key_early(code, pressed)) return; }   /* scenes: lift / drop / scissors / S6 before the tape screens */
     { extern int te_fw_combo(int, int, int, int), te_fw_key(int, int);   /* tape clip editor (tape/te_fw.c): tape + scissors */
       if (te_fw_combo(code, pressed, key_down[0x04], CUR_MODE_ID == 2) || te_fw_key(code, pressed)) return; }
     { extern int tfs_key(int, int); if (tfs_key(code, pressed)) return; }   /* free tape machine screen: T1..T4 */
@@ -1317,11 +1335,13 @@ void key_event_hook(int code, int pressed)
       if (mx_changed || fr_send_dirty) { mx_changed = 0; fr_send_dirty = 0; fr_save_sends(); } }
     { extern void scale_flush(void), fxroute_flush(void), settings_flush(void);   /* page settings, likewise */
       scale_flush(); fxroute_flush(); settings_flush(); ml_flush();
+      { extern void scn_flush(void); scn_flush(); }
       { extern void tfs_state_flush(void); tfs_state_flush(); } }   /* FREE tracks (screens/tfscreen.c) */
     /* below, a release is swallowed iff its press was: not decided again from the state at the release (a page or
      * mode may have changed in between; a release swallowed after a press that reached the stock code leaves that
      * key held there) */
     if (code < 0x40 && !pressed && swallowed[code]) { swallowed[code] = 0; return; }
+    { extern int scn_key(int, int); if (scn_key(code, pressed)) return; }   /* scenes: M1 / M2 locks (mixer), Shift + M1 popup (tape) */
     if (code >= 0x3B && code <= 0x3E && fr_src == 2 && CUR_SCREEN_ID == MIXER_SCREEN_ID) {   /* press: pan / aux */
         if (pressed) mx_pan[press_knob[code - 0x3B]] ^= 1;
         if (pressed) { swallowed[code] = 1; return; }
@@ -1547,6 +1567,7 @@ void knob_event_hook(int knob, int16_t *delta)
     { extern void cc_fb_knob(int, int); cc_fb_knob(knob, *delta); }   /* CC feedback (midi/ccmap.c) */
     { extern void in_screen_sync(void); extern int in_knob(int, int); in_screen_sync(); if (in_knob(knob, *delta)) return; }   /* input engine tuner: gain */
     if (knob >= 0 && knob < 4 && se_is_open()) { se_knob(knob, *delta); return; }   /* sample editor */
+    { extern int scn_knob(int, int); if (scn_knob(knob, *delta)) return; }   /* scenes popup: blue fader, green / white scene A / B */
     { extern int tool_knob(int, int); if (tool_knob(knob, *delta)) return; }   /* tool plugins' encoders (screens/overlay.c) */
     { extern int fg_knob(int, int); if (fg_knob(knob, *delta)) return; }   /* FX / instrument list: white = group (screens/fxgroups.c) */
     { extern int fg_blue_turn(int, int); if (fg_blue_turn(knob, *delta)) return; }   /* type lists: blue a row a click (screens/fxgroups.c) */

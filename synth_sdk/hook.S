@@ -177,6 +177,10 @@ _opz_hostmode_other:
 	call _read_fx_param_safe;
 	.section .hook_rfp01a33fb2,"ax"
 	call _read_fx_param_safe;
+	.section .hook_mixread,"ax"
+	call _mx_read_hook;
+	.section .hook_eqread,"ax"
+	call _eq_read_hook;
 
 /* KeyHandler::process_queue dispatch -> encoder press / turn handling for custom FX pages (dispatcher.c) */
 	.section .hook_keyev,"ax"

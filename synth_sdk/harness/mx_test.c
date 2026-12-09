@@ -13,7 +13,7 @@ int main(void)
     for (int k = 0; k < 3; k++) { group_at(16 + k, MX_SE, 4 + k); group_at(44 + k, MX_SF, 4 + k); group_at(52 + k, MX_DF, 4 + k);
                                   group_at(74 + k, MX_MF, 4 + k); }
     for (int k = 0; k < 8; k++) { group_at(24 + k, MX_SL, k); group_at(56 + k, MX_DL, k); }
-    group_at(37, MX_DP, 0); group_at(118, MX_TAPE, 0);
+    group_at(37, MX_DP, 0); group_at(118, MX_TAPE, 0); group_at(119, MX_SCN, 0);
     /* every target has its own CC, none of the avoided ones */
     int n = 0;
     for (int cc = 0; cc < 128; cc++) if (mx_index(cc) >= 0) n++;

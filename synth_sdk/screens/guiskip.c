@@ -571,6 +571,7 @@ static int slot_of(const uint32_t *b) { if (buf_id[0] == b) return 0; if (buf_id
  * thread renders only every 4th tick; a key or a turn (lz_input) gives half a second of full rate, a held key all along. Both buffers hold the latest picture
  * then (record frames only run so), so a skipped tick presents the same pixels; the screens' update() and the hash run
  * every 4th tick, so a change of their own (meters, MIDI) shows within 3 ticks. CALL render at 0x019AB8B2. */
+volatile uint8_t gs_drawing;                     /* the GUI render runs (scenes: what screens read) */
 volatile uint8_t gs_throttle = 1;                /* 0: render every tick (A/B: poke it) */
 volatile uint8_t gs_moving;                      /* a screen's update: its picture moves (STEFAN's lanes), full rate */
 volatile uint32_t gs_skipped;
@@ -593,7 +594,9 @@ void gs_tick(void *buf)
     uint32_t c0, c1, a0 = sm_aud_tot[1], i0 = sm_idle_cycles();
     __asm__ volatile ("%0 = CYCLES;" : "=d"(c0));
 #endif
+    gs_drawing = 1;
     ((void (*)(void *))0x019B2674)(buf);
+    gs_drawing = 0;
 #ifndef OP1_HOST
     __asm__ volatile ("%0 = CYCLES;" : "=d"(c1));
     gs_rcyc[0]++; gs_rcyc[1] += (c1 - c0) >> 8; gs_rcyc[2] += sm_aud_tot[1] - a0;   /* audio ISR cycles inside it (/256) */

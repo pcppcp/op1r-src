@@ -6,8 +6,8 @@
 #define MX_KEY_DOWN 0xA5                /* its state byte: R246 pushes key 0x3F state 1 itself (USB disk eject, see dispatcher.c) */
 
 /* target groups; a target id = group base + knob */
-enum { MX_SE, MX_SV, MX_SL, MX_SF, MX_DE, MX_DP, MX_DF, MX_DL, MX_DV, MX_MF, MX_VOL, MX_PAN, MX_MUTE, MX_AUX, MX_TAPE, MX_NG };
-#define MX_N 74                         /* targets */
+enum { MX_SE, MX_SV, MX_SL, MX_SF, MX_DE, MX_DP, MX_DF, MX_DL, MX_DV, MX_MF, MX_VOL, MX_PAN, MX_MUTE, MX_AUX, MX_TAPE, MX_SCN, MX_NG };
+#define MX_N 75                         /* targets */
 
 int mx_index(int cc);                   /* CC -> target id, -1: not a params CC */
 int mx_cc_of(int id);                   /* target id -> CC */

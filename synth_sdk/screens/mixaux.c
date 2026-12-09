@@ -6,6 +6,12 @@
 #include "../op1_synth.h"
 
 extern uint8_t fr_src, fr_send[4];
+#ifndef OP1_HOST
+extern int scn_show(int i, int32_t *v);                     /* screens/scenes.c: M1 / M2 held: the scene's send */
+static int mx_send_shown(int t) { int32_t v; return scn_show(8 + t, &v) ? (int)v : fr_send[t]; }
+#else
+static int mx_send_shown(int t) { return fr_send[t]; }
+#endif
 uint8_t mx_pan[4];                                          /* encoder press: 1 = Shift + turn sets pan (stock), 0 = aux send (default) */
 typedef void (*mx_update_t)(void *, int);
 static mx_update_t mx_stock;
@@ -68,7 +74,7 @@ void mx_draw_sends(void *r, void *scr)
             op1_pt a = { cx + ring[i][0], cy + ring[i][1] }, b = { cx + ring[(i + 1) & 15][0], cy + ring[(i + 1) & 15][1] };
             op1_raster_line(r, &a, &b, MX_W, mx_aux_col[t]);
         }
-        int v = fr_send[t], k = v / 5, f = v % 5, k1 = k < 20 ? k + 1 : 20;
+        int v = mx_send_shown(t), k = v / 5, f = v % 5, k1 = k < 20 ? k + 1 : 20;
         op1_pt c = { cx, cy }, p = { cx + ptr[k][0] + (ptr[k1][0] - ptr[k][0]) * f / 5, cy + ptr[k][1] + (ptr[k1][1] - ptr[k][1]) * f / 5 };
 #ifdef OP1_HOST
         static const uint8_t col[4][4] = { { 0x69, 0x8E, 0xFF, 0xFF }, { 0, 0xED, 0x95, 0xFF }, { 0xFF, 0xFF, 0xFF, 0xFF }, { 0xFF, 0x3A, 0x5D, 0xFF } };
@@ -183,7 +189,7 @@ static int mx_draw_sends_stock(void *scr)
         node_draw(mx_ring_node[t], m);
         col4(mx_ring_col[t], keep);
         /* the pointer: fr_send 0..100 over the knob's sweep, as the code-drawn one (ptr table: -135 .. +135 degrees) */
-        const float a = ((float)fr_send[t] / 100.0f - 0.5f) * 4.71239f;
+        const float a = ((float)mx_send_shown(t) / 100.0f - 0.5f) * 4.71239f;
         const float sn = fsin(a), cs = fsin(a + (a > 1.5708f ? -4.71239f : 1.5708f));
         const float cx = (float)ring_cx[t] / 1024.0f, cy = 65.997f, o = (float)one;
         /* rotation about (cx, cy), then down by MX_DY: row vectors [x y 1] * [c s 0; -s c 0; tx ty 1] */

@@ -16,9 +16,12 @@ void st_text(void *r, int i, int32_t x_q10, int32_t y_px, const uint8_t *rgba, c
     char l[24]; int n = 0;
     for (; s[n] && n < 23; n++) l[n] = (char)(s[n] >= 'A' && s[n] <= 'Z' ? s[n] + 32 : s[n]);
     l[n] = 0;
-    if (!made[i]) { op1_text_ctor(pool[i], x_q10, y_px, 16, rgba); made[i] = 1; shown[i][0] = 1; }   /* 1: force the set */
+    static int32_t x0[ST_SLOTS], y0[ST_SLOTS];                    /* the position made with: a later one moves it */
+    if (!made[i]) { op1_text_ctor(pool[i], x_q10, y_px, 16, rgba); made[i] = 1; shown[i][0] = 1; x0[i] = x_q10; y0[i] = y_px; }   /* 1: force the set */
     int same = 1;
     for (int j = 0; j <= n; j++) if (shown[i][j] != l[j]) { same = 0; break; }
     if (!same) { op1_text_set(pool[i], l); for (int j = 0; j <= n; j++) shown[i][j] = l[j]; }
-    op1_text_draw(pool[i], r, ident);
+    if (x_q10 == x0[i] && y_px == y0[i]) { op1_text_draw(pool[i], r, ident); return; }
+    const int32_t m[9] = { 1024, 0, 0, 0, 1024, 0, x_q10 - x0[i], (y_px - y0[i]) * 1024, 1024 };   /* translation (Q10) */
+    op1_text_draw(pool[i], r, m);
 }

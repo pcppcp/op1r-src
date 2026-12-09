@@ -4,7 +4,7 @@
  *   24-27 / 28-31 synth LFO 1-4 / Shift words 4-7                          40-43 / 44-46 synth FX 1-4 / page 2
  *   33-36 drum engine 1-4 of the target pad   37 target pad 0..23          48-51 / 52-54 drum FX 1-4 / page 2
  *   56-59 / 60-63 drum LFO 1-4 / Shift 4-7    78-81 drum envelope          70-73 / 74-76 master FX 1-4 / page 2
- *   102-105 track volume   106-109 pan   110-113 mute   114-117 aux FX send   118 tape input level
+ *   102-105 track volume   106-109 pan   110-113 mute   114-117 aux FX send   118 tape input level   119 scenes crossfader
  * Sound targets: the CC (any thread) stores the value and queues key code MX_KEY; the KeyHandler thread
  * (key_event_hook -> mx_apply) writes the word and calls the setter, as the controllers' on_knob do:
  *   synth (slot 0xFF8016D4, patch 0x01DDD7E8 + s*0x38): engine 0xFF8013C4 + s*16, range 0x01DE5890 + engine*0x40 +
@@ -21,11 +21,12 @@
  * that are off. Mixer / tape values are written straight into the live words (any thread, docs/11 §9). */
 #include "../op1_synth.h"
 #include "mx.h"
+#include "../screens/scenes.h"
 
 static const struct { uint8_t g, n, cc, cc2; } grp[MX_NG] = {   /* knobs 0-3 at cc.., 4.. at cc2.. (0: cc + k) */
     { MX_SE, 7, 12, 16 }, { MX_SV, 4, 20, 0 }, { MX_SL, 8, 24, 0 }, { MX_SF, 7, 40, 44 }, { MX_DE, 4, 33, 0 },
     { MX_DP, 1, 37, 0 }, { MX_DF, 7, 48, 52 }, { MX_DL, 8, 56, 0 }, { MX_DV, 4, 78, 0 }, { MX_MF, 7, 70, 74 },
-    { MX_VOL, 4, 102, 0 }, { MX_PAN, 4, 106, 0 }, { MX_MUTE, 4, 110, 0 }, { MX_AUX, 4, 114, 0 }, { MX_TAPE, 1, 118, 0 } };
+    { MX_VOL, 4, 102, 0 }, { MX_PAN, 4, 106, 0 }, { MX_MUTE, 4, 110, 0 }, { MX_AUX, 4, 114, 0 }, { MX_TAPE, 1, 118, 0 }, { MX_SCN, 1, 119, 0 } };
 
 int mx_group(int id, int *knob)
 {
@@ -175,6 +176,7 @@ static void apply(int id, int v)
     int k, g = mx_group(id, &k);
     if (g == MX_DP) { dpad = (int8_t)(v % 24); return; }
     if (g == MX_AUX) { fr_set_send(k, v * 100 / 127); return; }
+    if (g == MX_SCN) { scn_cc(v); return; }
     tgt_t t;
     if (!locate(id, &t)) return;
     if (t.page2) {
@@ -191,6 +193,7 @@ int mx_read(int id)
 {
     int k, g = mx_group(id, &k);
     if (g < 0) return -1;
+    if (g == MX_SCN) return scn_f * 127 / 1000;
     if (g >= MX_VOL && g != MX_AUX) return mix_get(g, k);
     if (g == MX_AUX) return fr_send[k] * 127 / 100;
     if (g == MX_DP) return pad_now();
@@ -210,7 +213,7 @@ int mx_cc(int cc, int v)
     int id = mx_index(cc);
     if (id < 0) return 0;
     int k, g = mx_group(id, &k);
-    if (g >= MX_VOL && g != MX_AUX) { mix_set(g, k, v & 127); return 1; }   /* live words: right here */
+    if (g >= MX_VOL && g != MX_AUX && g != MX_SCN) { mix_set(g, k, v & 127); return 1; }   /* live words: right here */
     uint32_t m = irq_off();
     val[id] = (uint8_t)(v & 127); pend[id >> 5] |= 1u << (id & 31);
     int push = !queued;

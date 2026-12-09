@@ -73,6 +73,8 @@ SECTIONS {
   .hook_rfp019e832c 0x019E832C : { KEEP(*(.hook_rfp019e832c)) }
   .hook_rfp01a1cfd2 0x01A1CFD2 : { KEEP(*(.hook_rfp01a1cfd2)) }
   .hook_rfp01a33fb2 0x01A33FB2 : { KEEP(*(.hook_rfp01a33fb2)) }
+  .hook_mixread 0x019E5C0E : { KEEP(*(.hook_mixread)) }
+  .hook_eqread 0x0198A0F2 : { KEEP(*(.hook_eqread)) }
   .hook_keyev 0x019C2D3E : { KEEP(*(.hook_keyev)) }
   .hook_midicc 0x01A85C8A : { KEEP(*(.hook_midicc)) }
   .hook_inputbus 0x019674F8 : { KEEP(*(.hook_inputbus)) }

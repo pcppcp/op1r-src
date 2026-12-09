@@ -630,6 +630,9 @@ int ql_apply_fx(void *self, const int16_t *w, int pass)
  * ~32 blocks), else the stored word. fx 0: synth engine; fx 1: FX at pos (0 synth, 1 drum; master: no quad) */
 int16_t ql_page2_live(int fx, int pos, int k, int16_t stored)
 {
+#ifndef OP1_HOST
+    { extern int scn_show(int, int32_t *); int32_t v; if (pos == 2 && k >= 0 && k < 3 && scn_show(16 + k, &v)) return (int16_t)v; }   /* scenes */
+#endif
     if (k < 0 || k > 2 || (fx && (pos < 0 || pos > 2))) return stored;
     int g = fx ? 1 + pos : 0;                                     /* 3: master FX (master LFO) */
     if (ql_p2_ok[g][k] && READ_CYCLES() - ql_p2_at[g][k] < cpb * 32) return ql_p2_shown[g][k];
@@ -642,6 +645,9 @@ int16_t op1_page2_live(int fx, int pos, int k, int16_t stored) { return ql_page2
 int16_t ql_page1_live(int pos, int k, int16_t stored)          /* FX word k (0..3) at synth / drum / master FX as an LFO set it last */
 {
     if (k < 0 || k > 3 || pos < 0 || pos > 2) return stored;
+#ifndef OP1_HOST
+    { extern int scn_show(int, int32_t *); int32_t v; if (pos == 2 && scn_show(12 + k, &v)) return (int16_t)v; }   /* scenes: M1 / M2 held */
+#endif
     if (ql_p1_ok[pos][k] && READ_CYCLES() - ql_p1_at[pos][k] < cpb * 32) return ql_p1_shown[pos][k];
     ql_p1_ok[pos][k] = 0;
     return stored;

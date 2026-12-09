@@ -80,6 +80,8 @@ static uintptr_t *volatile ov_obj;                              /* the wrapped p
 static const op1_tool_t *volatile ov_tool;
 static volatile uint8_t ov_done, ov_gen;
 static uint8_t ov_i;
+volatile uint8_t ov_cover;                                      /* core: the overlay covers the page (scenes)
+                                                                 * the page's own update is not called */
 static void ov_update(void *self, int dt)                       /* GUI thread */
 {
     uint32_t m = irq_off();
@@ -88,7 +90,8 @@ static void ov_update(void *self, int dt)                       /* GUI thread */
     const op1_tool_t *t = self == ov_obj && !ov_done ? ov_tool : 0;
     uint8_t g = ov_gen;
     irq_on(m);
-    ((void (*)(void *, int))vt[3 * 2 + 1])((uint8_t *)self + (int16_t)vt[3 * 2], dt);   /* entries {adj, fn} */
+    if (!(t && ov_cover))                                       /* cover: the tool draws the whole page */
+        ((void (*)(void *, int))vt[3 * 2 + 1])((uint8_t *)self + (int16_t)vt[3 * 2], dt);   /* entries {adj, fn} */
     if (t && !t->draw(op1_raster())) {
         m = irq_off();
         if (g == ov_gen) ov_done = 1;                           /* not after a newer op1_overlay */
